@@ -72,6 +72,23 @@ class InstallTests(unittest.TestCase):
         self.call("uninstall", "--apply")
         self.assertEqual(yaml.safe_load(self.config.read_bytes())["other_setting"], 5)
 
+    def test_format_only_migration_restores_exact_original(self):
+        self.call("install", "--apply")
+        with self.config.open("a") as f:
+            f.write("\n")
+        self.call("uninstall", "--apply")
+        self.assertEqual(self.config.read_bytes(), self.original)
+
+    def test_migration_retains_settings_without_empty_overrides(self):
+        self.config.write_text("model: fixture\n")
+        self.call("install", "--apply")
+        with self.config.open("a") as f:
+            f.write("new_field: true\n")
+        self.call("uninstall", "--apply")
+        self.assertEqual(
+            yaml.safe_load(self.config.read_bytes()), dict(model="fixture", new_field=True)
+        )
+
     def test_modified_plugin_retained(self):
         self.call("install", "--apply")
         (self.dest / "user.py").write_text("custom")
@@ -102,5 +119,53 @@ class InstallTests(unittest.TestCase):
         (self.state / "state.db").touch(mode=0o600)
         self.assertIn("initializing", self.call("status"))
 
+    def test_clear_groups_offline_is_explicit_and_locked(self):
+        import json
+
+        path = self.state / "bridge.json"
+        raw = json.loads(path.read_bytes())
+        raw["groups"] = {"one@chatroom": ["bob"]}
+        path.write_text(json.dumps(raw))
+        self.token.unlink()
+        self.call("groups", "--clear")
+        self.assertEqual(json.loads(path.read_bytes()), raw)
+        with edit_lock(path):
+            self.call("groups", "--clear", "--apply", expected=1)
+        self.assertEqual(json.loads(path.read_bytes()), raw)
+        self.call("groups", "--clear", "--apply")
+        self.assertEqual(json.loads(path.read_bytes()), {**raw, "groups": {}})
+
+    def test_doctor_detects_drift_before_network(self):
+        self.call("install", "--apply")
+        (self.dest / "adapter.py").write_text("changed")
+        result = self.call("doctor", expected=1)
+        self.assertIn("installed plugin changed", result)
+
+    def test_ambiguous_group_options_never_persist(self):
+        path = self.state / "bridge.json"
+        before = path.read_bytes()
+        for bad in ["one@chatroom=*", "one=bob", "one@chatroom=bob,bob"]:
+            self.call("groups", "--group", bad, "--apply", expected=1)
+        self.assertEqual(path.read_bytes(), before)
+
     def test_status_before_connection(self):
         self.assertIn("not started", self.call("status"))
+
+
+class GroupOptions(unittest.TestCase):
+    def test_group_flags(self):
+        from hermes_wechat.cli import parse_groups
+
+        self.assertEqual(parse_groups([]), {})
+        self.assertEqual(
+            parse_groups(["one@chatroom=a,b", "two@chatroom=c"]),
+            {"one@chatroom": ["a", "b"], "two@chatroom": ["c"]},
+        )
+
+    def test_invalid_flags(self):
+        from hermes_wechat.cli import parse_groups
+        from hermes_wechat.config import BridgeError
+
+        for args in [["group"], ["group="], ["=a"], ["one=x", "one=y"]]:
+            with self.assertRaises(BridgeError):
+                parse_groups(args)

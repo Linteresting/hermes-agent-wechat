@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from . import PLATFORM
-from .config import BridgeError, Settings, check, private_dir
+from .config import BridgeError, Settings, check, identifier, private_dir, read_private
 from .ledger import summary
 from .native import Native
 
@@ -78,6 +78,18 @@ def manifest(folder):
     return files
 
 
+def parse_groups(values):
+    groups = {}
+    for raw in values:
+        room, sep, members = raw.partition("=")
+        check(
+            sep and room and members and room not in groups,
+            "use --group ROOM@chatroom=MEMBER[,MEMBER] once per group",
+        )
+        groups[room] = members.split(",")
+    return groups
+
+
 def init(path, args):
     check(not path.exists() and not path.is_symlink(), "bridge.json exists; edit it explicitly")
     token = args.token_file or input("Absolute Native token file path (not the token): ").strip()
@@ -86,7 +98,7 @@ def init(path, args):
         owner=args.owner or input("Owner's direct thread ID: ").strip(),
         url=args.url,
         token_file=token,
-        groups={},
+        groups=parse_groups(args.group),
         poll_seconds=2,
         max_age_seconds=300,
     )
@@ -182,7 +194,15 @@ def update(home, path, install, apply):
             del doc["platforms"][PLATFORM]
             del doc["platform_toolsets"][PLATFORM]
             doc["plugins"]["enabled"].remove(NAME)
-            restored = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False).encode()
+            original = yaml.load(restored, Loader=ProfileLoader)
+            if not doc["plugins"]["enabled"] and "enabled" not in original.get("plugins", {}):
+                del doc["plugins"]["enabled"]
+            for key in ("plugins", "platforms", "platform_toolsets"):
+                if key not in original and not doc[key]:
+                    del doc[key]
+            if doc != original:
+                restored = yaml.safe_dump(doc, allow_unicode=True, sort_keys=False).encode()
+                check(yaml.safe_load(restored) == doc, "configuration cannot round-trip")
         print(f"Remove {dest} and settings from {config}. Keep bridge credentials and ledger.")
         if apply:
             check(old == config.read_bytes(), "config changed during uninstall")
@@ -193,17 +213,112 @@ def update(home, path, install, apply):
     print("Applied." if apply else "Dry run. Use --apply to write.")
 
 
+def check_groups(api, own):
+    for room, members in api.cfg.groups.items():
+        group = api.thread(room)
+        check(
+            group
+            and group.get("peerId") == group.get("id") == room
+            and group.get("accountId") == api.cfg.account
+            and group.get("kind") == "group"
+            and not group.get("deleted"),
+            "configured group thread not found",
+        )
+        for sender in members:
+            check(
+                sender != own and api.member(room, sender),
+                "group membership unconfirmed; refresh Native group data and check IDs",
+            )
+
+
+def set_groups(path, args):
+    # Clearing access must work offline, even after a token has expired.
+    previous = Settings.load(path)
+    raw = read_private(path)
+    data = json.loads(raw)
+    data["groups"] = parse_groups(args.group or [])
+    payload = (json.dumps(data, indent=2) + "\n").encode()
+    with tempfile.NamedTemporaryFile(dir=path.parent) as draft:
+        draft.write(payload)
+        draft.flush()
+        candidate = Settings.load(Path(draft.name))
+    if candidate.groups:
+        api = Native(candidate)
+        api.permissions()
+        check_groups(api, api.identity())
+    print(
+        f"Replace the full group allowlist: {len(previous.groups)} -> {len(candidate.groups)} groups."
+    )
+    if args.apply:
+        with edit_lock(path):
+            check(read_private(path) == raw, "settings changed during verification")
+            write(path, payload)
+        print("Saved. Start the selected Gateway to use these settings.")
+    else:
+        print("Dry run. Use --apply to write.")
+
+
+def verify_installation(home, path):
+    stamp = path.parent / "installation.json"
+    dest = home / "plugins" / NAME
+    config = home / "config.yaml"
+    check(config.is_file() and not config.is_symlink(), "missing Hermes config.yaml")
+    doc = yaml.load(config.read_bytes(), Loader=ProfileLoader)
+    check(type(doc) is dict, "invalid Hermes config.yaml")
+    if not stamp.exists():
+        check(
+            not dest.exists() and PLATFORM not in doc.get("platforms", {}),
+            "unmanaged plugin or configuration detected",
+        )
+        return "not installed"
+    check(
+        dest.is_dir()
+        and not dest.is_symlink()
+        and manifest(dest) == json.loads(read_private(stamp))["files"],
+        "installed plugin changed; inspect before restarting",
+    )
+    check(
+        NAME in doc.get("plugins", {}).get("enabled", [])
+        and NAME not in doc.get("plugins", {}).get("disabled", [])
+        and doc.get("platforms", {}).get(PLATFORM) == config_section(path)
+        and doc.get("platform_toolsets", {}).get(PLATFORM) == ["no_mcp"],
+        "managed Hermes settings changed",
+    )
+    return "verified"
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="hermes-wechat")
     parser.add_argument(
         "--home", type=Path, required=True, help="dedicated Hermes profile directory"
     )
+    parser.add_argument("--version", action="version", version="%(prog)s 0.1.0rc1")
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser("init")
     create.add_argument("--account")
     create.add_argument("--owner")
     create.add_argument("--url", default="http://127.0.0.1:6174")
     create.add_argument("--token-file")
+    create.add_argument(
+        "--group",
+        action="append",
+        default=[],
+        metavar="ROOM=MEMBER[,MEMBER]",
+        help="allow these exact members in one group (repeat for more rooms)",
+    )
+    lookup = sub.add_parser("lookup", help="read names and IDs locally; never sends")
+    lookup.add_argument("--account", required=True)
+    lookup.add_argument("--url", default="http://127.0.0.1:6174")
+    lookup.add_argument("--token-file", type=Path, required=True)
+    lookup.add_argument("--search", required=True)
+    mode = lookup.add_mutually_exclusive_group()
+    mode.add_argument("--kind", choices=("direct", "group"), default="direct")
+    mode.add_argument("--room", help="find members of this exact group")
+    groups = sub.add_parser("groups", help="replace the entire group allowlist; preview by default")
+    values = groups.add_mutually_exclusive_group(required=True)
+    values.add_argument("--group", action="append", metavar="ROOM=MEMBER[,MEMBER]")
+    values.add_argument("--clear", action="store_true", help="disable all groups")
+    groups.add_argument("--apply", action="store_true")
     for name in ("install", "uninstall"):
         sub.add_parser(name).add_argument("--apply", action="store_true")
     sub.add_parser("doctor")
@@ -219,14 +334,24 @@ def main(argv=None):
             "use a private Hermes home owned by this user",
         )
         path = home / NAME / "bridge.json"
-        if args.command == "init":
+        if args.command == "lookup":
+            check(identifier(args.account), "invalid account ID")
+            api = Native(Settings(path.parent, args.url, args.token_file, args.account, "", {}))
+            api.permissions()
+            api.identity()
+            print(json.dumps(api.lookup(args.search, args.kind, args.room), ensure_ascii=False))
+        elif args.command == "init":
             init(path, args)
         elif args.command == "status":
             private_dir(path.parent)
             print(json.dumps(summary(path.parent / "state.db")))
+        elif args.command == "groups":
+            set_groups(path, args)
         elif args.command == "doctor":
+            installation = verify_installation(home, path)
             api = Native(Settings.load(path))
-            api.identity()
+            api.permissions()
+            own = api.identity()
             _, newest = api.page()
             thread = api.thread(api.cfg.owner)
             check(
@@ -237,22 +362,13 @@ def main(argv=None):
                 and not thread.get("deleted"),
                 "owner's direct thread not found",
             )
-            for room in api.cfg.groups:
-                group = api.thread(room)
-                check(
-                    group
-                    and group.get("peerId") == group.get("id") == room
-                    and group.get("accountId") == api.cfg.account
-                    and group.get("kind") == "group"
-                    and not group.get("deleted"),
-                    "configured group thread not found",
-                )
-            info = summary(path.parent / "state.db")
+            check_groups(api, own)
+            info = summary(path.parent / "state.db", scope=(api.cfg.account, own, api.cfg.owner))
             if "cursor" in info:
                 check(newest >= info["cursor"], "Native cursor moved backwards")
                 api.page(info["cursor"])
             print(
-                f"Native online, owner thread verified, newest cursor {newest}. No send attempted."
+                f"Installation: {installation}. Native online, scoped read/send, owner verified, {len(api.cfg.groups)} group(s) verified, newest cursor {newest}. No send attempted."
             )
         else:
             if args.apply:

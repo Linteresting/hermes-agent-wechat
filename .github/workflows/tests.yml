@@ -19,4 +19,10 @@ jobs:
       - run: ruff check . && ruff format --check .
       - run: python -m unittest discover -s tests -v
       - run: python -m build --wheel
-      - run: python -m pip install dist/*.whl && hermes-wechat --help
+      - name: Test installed wheel outside the source checkout
+        run: |
+          python -m venv "$RUNNER_TEMP/trial"
+          "$RUNNER_TEMP/trial/bin/python" -m pip install dist/*.whl
+          cd "$RUNNER_TEMP"
+          trial/bin/hermes-wechat --version
+          trial/bin/python -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v

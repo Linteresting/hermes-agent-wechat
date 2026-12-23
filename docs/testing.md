@@ -2,33 +2,53 @@
 
 ## 离线测试
 
-在源码根目录执行。测试使用临时目录、合成数据与替身，不访问真实微信。
+在源码根目录，使用独立 Python 环境执行。CI 会对 3.11 和 3.14 运行下列检查。单元测试使用合成数据，不读取真实账号。
 
 ```bash
-python3 -m pip install .
-python3 -m unittest discover -s tests -v
+python -m pip install build ruff PyYAML
+ruff check .
+ruff format --check .
+python -m unittest discover -s tests -v
+python -m build --wheel
 ```
 
-单元测试覆盖 ACL、群提及、引用回执、身份漂移、过期与补录、消息撤回、游标、断电恢复、发送不确定性、锁、安装预览、冲突和卸载。CI 运行这些测试并检查 wheel。
+应覆盖身份、授权、群触发条件、成员变化、重启、游标、撤回、身份漂移、回执、私有文件、安装冲突与卸载配置保留。
 
-## 双上游集成测试
+## 真实 Gateway 和开发 Hub
 
-目标为 [Hermes Agent v1.0.8](https://github.com/NousResearch/hermes-agent/tree/v1.0.8) 和 [Agent WeChat v4.14.0](https://github.com/thisnick/agent-wechat/tree/v4.14.0)。单独检出两份官方源码。使用能够导入 Hermes Gateway 的 Python 3.14 环境及 Native 的 Rust 工具链。无需真实账号和模型密钥。
+本次基线为 Linux x86-64、[Hermes v1.0.8](https://github.com/NousResearch/hermes-agent/tree/v1.0.8) 的 a6a705983d77 和 [Agent WeChat v4.14.0](https://github.com/thisnick/agent-wechat/tree/v4.14.0) 的 7bfad9f333d3。以精确提交识别上游，Hermes 此标签中的 pyproject.toml 包版本仍写作 1.0.6。不要用生产数据、真实登录文件或开发者日常 HOME 运行。
 
-在 Agent WeChat 源码目录构建上游的开发模拟器。
+准备三份互不混用的环境。
+
+1. 将桥接 wheel 安装到空 Python 虚拟环境，设置 HAW_CLI 为其中的 hermes-wechat 绝对路径。不要把桥接源码放进 PYTHONPATH。
+2. 在全新 Hermes 源码目录执行 `uv sync --frozen --no-dev --extra messaging --python 3.14`，设置 HERMES_BIN 为该环境 .venv/bin/hermes 的绝对路径。Gateway 仅通过安装的七个插件文件加载产品代码。控制命令使用的 PyYAML 无需装入 Gateway 环境。
+3. 在单独的 Agent WeChat 源码目录用上游 Rust 1.93.1 工具链执行以下命令。构建完先将 wx-dev 复制到构建树外保留原版二进制。
 
 ```bash
 cargo build --locked --manifest-path packages/native-client-rust/Cargo.toml \
-  -p wechat-simulator --bin wx-dev --no-default-features
+  -p wechat-simulator --no-default-features --bin wx-dev
+cp packages/native-client-rust/target/debug/wx-dev /path/to/wx-dev-stock
 ```
 
-为测试提供绝对路径。WX_DEV 指向刚构建的 wx-dev，HERMES_SOURCE 指向 Hermes 仓库根目录，HERMES_PYTHON 指向已安装其依赖的解释器。请使用可销毁的 Linux 测试环境，确保网络命名空间中只有启用的回环接口。不要挂载真实 HOME、凭据或 Docker socket。进入该环境后在桥接源码根目录执行以下命令。
+默认开发上游的 inbound 控制命令固定生成普通文本和空 msgsource。要测试原生 @ 和引用，请**只在可丢弃的第二份 Agent WeChat 源码副本**执行 `python3 /path/to/bridge/tests/prepare_group_source.py /path/to/scratch`，再在该副本按上面的方式构建并复制为 wx-dev-groups。脚本仅改变合成事件发生器，让它可以生成带 atuserlist 元数据的群文本和带 refermsg 的引用。切勿将测试二进制作为用户后端。Hub 始终由原版 WX_DEV 启动。
+
+在只有回环接口的可丢弃 Linux 用户和网络命名空间中，以非 root 用户从桥接仓库执行。命名空间中仅挂载测试依赖、构建产物和空的可写临时目录。不要挂载生产凭据、真实 HOME、容器管理套接字等。
 
 ```bash
-export WX_DEV HERMES_SOURCE
-"$HERMES_PYTHON" -B tests/simulator.py
+export HAW_CLI=/path/to/installer/bin/hermes-wechat
+export HERMES_BIN=/path/to/hermes/.venv/bin/hermes
+export WX_DEV=/path/to/wx-dev-stock
+export WX_GROUP_SOURCE=/path/to/wx-dev-groups
+python3 -u tests/simulator.py
 ```
 
-测试通过 wx-dev 的本地 upstream 与 hub 构造合成账户，检查账号、线程、事件、投递和已保存的出站消息。两轮分别注入陌生人消息、主人指令和主人普通文本，中间停止并重启真实 Gateway。预期总计两次合成模型调用、每次工具列表为空、两条已受理的文本。末尾验证卸载。
+不设置 WX_GROUP_SOURCE 时使用全原版模拟器，只验收私聊和群聊拒绝路径。不要用 python -O 关闭断言。
 
-Hermes 加载实际平台插件。测试入口替换主模型 SDK 返回值，跳过安装环境同步、早期恢复和进程登记。断网时辅助标题生成会给出不可用告警。该测试没有验证外部模型、官方安装器、真实手机投递或群聊正向触发。发布到新上游前需重跑测试并核查 send_final_ledgered、处理完成钩子、用户准入和 Native 事件语义。
+## 预期与边界
+
+- 用模拟器注册合成账号，签发仅一个账号、read 和 send 两项权限的令牌。验证联系人、群和成员搜索，安装前诊断、群授权清除与恢复、安装预览、安装后验证。
+- 运行真正的 `hermes gateway run`，本地 HTTP 服务代替模型。没有替换 Gateway、SDK、权限钩子或版本检查。测试配置关闭自动标题和长期记忆，便于准确计算对话调用和检查会话隔离。
+- 扩展模式共六条授权回复。首轮一次私聊、两位成员在一个群分别 @、同一成员在另一个群 @。正常停止并重启 Gateway 后引用首轮同群回复，最后再发私聊。验证每个会话实际保存的出站消息、调用数量、工具列表和禁止串入的合成标记。
+- 两轮均插入陌生私聊、斜杠指令、手打 @、群背景文本、未授权成员和未授权群。额外插入跨群引用和私聊回执引用。要求这些消息不产生对话回复。
+- 验收停止后的插件清理和账本保留。比较 Gateway 启动后除桥接字段外的全部配置，再重装和卸载，检查文件完整恢复。
+- 以上不能证明外部模型、线上多配置网关、真实微信回执和手机送达。参见[试用检查表](trial.md)。

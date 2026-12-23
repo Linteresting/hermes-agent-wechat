@@ -39,6 +39,12 @@ class Fixture:
         )
         self.timeout = False
 
+    def permissions(self):
+        pass
+
+    def member(self, room, sender):
+        return True
+
     def identity(self):
         return self.own
 
@@ -176,7 +182,10 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         await self.run_turn()
         self.assertFalse(self.calls)
         self.assertEqual(summary(self.db.path)["turns"], {})
-        msg.update(senderId="mallory", mentions={"state": "known", "self": True})
+        msg.update(
+            senderId="mallory",
+            mentions={"state": "known", "self": True, "all": False, "userIds": ["robot"]},
+        )
         self.api.events = [event(pos="2", chat=msg["threadId"])]
         await self.run_turn()
         self.assertFalse(self.calls)
@@ -190,7 +199,12 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
             mentions=None,
             type=49,
             appMessageType=57,
-            quote={"state": "embedded", "serverId": "9999", "senderId": "robot"},
+            quote={
+                "state": "embedded",
+                "serverId": "9999",
+                "senderId": "robot",
+                "direction": "outgoing",
+            },
         )
         self.api.events = [event("m2", "4", msg["threadId"])]
         await self.run_turn()
@@ -199,6 +213,42 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.api.events = [event("m2", "5", msg["threadId"])]
         await self.run_turn()
         self.assertEqual(len(self.calls), 2)
+
+    async def test_ambiguous_mentions_and_quotes_are_silent(self):
+        room = "room@chatroom"
+        msg = self.api.message_data
+        msg.update(threadId=room, senderId="bob", body="do not send")
+        for n, mentions in enumerate(
+            [
+                {"state": "known", "self": True, "all": True, "userIds": ["robot"]},
+                {"state": "unknown", "self": True, "all": False, "userIds": ["robot"]},
+                {"state": "known", "self": True, "all": False, "userIds": ["other"]},
+                {"state": "known", "self": True},
+            ],
+            1,
+        ):
+            msg.update(mentions=mentions)
+            self.api.events = [event(pos=str(n), chat=room)]
+            await self.run_turn()
+        self.assertFalse(self.calls)
+        self.assertEqual(summary(self.db.path)["turns"], {})
+
+    async def test_removed_member_is_rechecked_before_reply(self):
+        room = "room@chatroom"
+        self.api.message_data.update(
+            threadId=room,
+            senderId="bob",
+            mentions={"state": "known", "self": True, "all": False, "userIds": ["robot"]},
+        )
+        self.api.events = [event(chat=room)]
+
+        async def kicked(turn):
+            self.api.member = lambda room, sender: False
+            self.assertFalse(await self.engine.reply(turn, "suppressed"))
+
+        await self.engine.process(kicked)
+        self.assertFalse(self.api.sent)
+        self.assertEqual(summary(self.db.path)["turns"], {"withheld": 1})
 
     async def test_recall_during_generation(self):
         async def recall(turn):

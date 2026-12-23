@@ -15,7 +15,7 @@ def digest(*fields):
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
-def summary(path):
+def summary(path, *, scope=None):
     if not path.exists():
         return {"status": "not started"}
     from contextlib import closing
@@ -31,6 +31,11 @@ def summary(path):
         feed = db.execute("SELECT cursor,tick,status FROM feed").fetchone()
         if feed is None:
             return {"status": "initializing"}
+        if scope is not None:
+            check(
+                db.execute("SELECT scope FROM feed").fetchone() == (digest(*scope),),
+                "account or owner changed; do not reuse this ledger",
+            )
         cursor, tick, status = feed
         counts = dict(db.execute("SELECT state,count(*) FROM turns GROUP BY state"))
         return {

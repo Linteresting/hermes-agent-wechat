@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-agent-wechat"
-version = "0.1.0a1"
+version = "0.1.0rc1"
 description = "An opt-in text bridge between Hermes Gateway and Agent WeChat Native"
 requires-python = ">=3.11"
 readme = "README.md"

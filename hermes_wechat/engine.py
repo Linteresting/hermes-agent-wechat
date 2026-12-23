@@ -73,6 +73,7 @@ class Engine:
         self._last_review = 0
 
     async def start(self):
+        await asyncio.to_thread(self.api.permissions)
         self.own = await asyncio.to_thread(self.api.identity)
         _, newest = await asyncio.to_thread(self.api.page)
         self.ledger = Ledger(self.cfg, self.own, newest)
@@ -127,6 +128,9 @@ class Engine:
                 type(mentions) is dict
                 and mentions.get("state") == "known"
                 and mentions.get("self") is True
+                and mentions.get("all") is False
+                and type(mentions.get("userIds")) is list
+                and self.own in mentions["userIds"]
             )
             if not mentioned:
                 ref = msg.get("quote")
@@ -134,11 +138,14 @@ class Engine:
                     quoted
                     and type(ref) is dict
                     and ref.get("state") in ("embedded", "missing")
-                    and ref.get("senderId") in (None, self.own)
+                    and ref.get("senderId") == self.own
+                    and ref.get("direction") == "outgoing"
                     and isinstance(ref.get("serverId"), str)
                     and self.ledger.our_reply(chat, ref["serverId"])
                 ):
                     return None
+            if not await asyncio.to_thread(self.api.member, chat, sender):
+                return None
             kind = "group"
         thread = await asyncio.to_thread(self.api.thread, chat)
         if not thread or thread.get("deleted") is True:
