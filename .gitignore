@@ -37,3 +37,6 @@ compose.override.*
 *.token.*
 *.bak
 *.bak.*
+
+# Never publish private media staging or allowlisted assets
+outbox/

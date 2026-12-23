@@ -18,7 +18,7 @@ case "${1:-}" in
     start)
         dc up -d --wait native
         ;;
-    create|login|token)
+    create|login|token|token-media)
         account=${2:-personal}
         case "$account" in
             ''|-*|*[!A-Za-z0-9_-]*) echo "Invalid account ID" >&2; exit 1 ;;
@@ -29,17 +29,20 @@ case "${1:-}" in
                 dc exec native wx --server http://127.0.0.1:6174 \
                     --token-file /var/lib/agent-wechat/api-token --account "$account" auth login
                 ;;
-            token)
+            token|token-media)
                 path=local/native.token
                 if [ ! -f "$path" ] || [ -L "$path" ] || [ -s "$path" ]; then
                     echo "Expected the empty local/native.token created by deploy/init.sh" >&2
                     exit 1
                 fi
-                wx tokens create bridge --accounts "$account" --scopes read --scopes send --json > "$path"
+                action=$1
+                set -- tokens create bridge --accounts "$account" --scopes read --scopes send --json
+                if [ "$action" = token-media ]; then set -- "$@" --scopes media; fi
+                wx "$@" > "$path"
                 echo "Scoped grant written to local/native.token. Keep it private."
                 ;;
         esac
         ;;
-    *) echo "Usage: sh deploy/native.sh start | create [account] | login [account] | token [account]" >&2
+    *) echo "Usage: sh deploy/native.sh start | create [account] | login [account] | token [account] | token-media [account]" >&2
        exit 2 ;;
 esac

@@ -19,8 +19,9 @@ mkdir -m 700 local
 cp deploy/bridge.example.json local/bridge.json
 touch local/model.key local/native.token
 chmod 600 local/*
+mkdir -m 700 local/outbox
 if [ "$(id -u)" = 0 ]; then
-  chown "$uid:$gid" local/bridge.json local/model.key local/native.token
+  chown "$uid:$gid" local/outbox local/bridge.json local/model.key local/native.token
 fi
 printf 'COMPOSE_FILE=%s\nBRIDGE_UID=%s\nBRIDGE_GID=%s\n' "$files" "$uid" "$gid" > .env
 echo "Prepared local/bridge.json, local/model.key, local/native.token. Fill them before startup."

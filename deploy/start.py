@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import hermes_wechat
 from hermes_wechat.config import BridgeError, Settings, check, private_dir, read_private, unique
 from hermes_wechat.ledger import summary
+from hermes_wechat.media import check_library
 from hermes_wechat.native import Native
 
 HOME = Path("/data/user")
@@ -102,6 +103,7 @@ def validate(api):
     own = api.identity()
     _, head = api.page()
     cfg = api.cfg
+    check_library(cfg)
     info = summary(LEDGER, scope=(cfg.account, own, cfg.owner))
     if "cursor" in info:
         check(head >= info["cursor"], "Native log moved backwards")
@@ -169,6 +171,21 @@ def configure(cfg, model):
                 )
             },
         )
+        if "image" in cfg.media.receive or "sticker" in cfg.media.receive:
+            profile["model"]["supports_vision"] = True
+            profile["agent"] = {"image_input_mode": "native"}
+        # Audio always uses the explicitly configured provider origin.
+        if "voice" in cfg.media.receive:
+            profile["stt"] = {
+                "enabled": True,
+                "provider": "openai",
+                "openai": {"base_url": model["base_url"], "model": "whisper-1"},
+            }
+        if cfg.media.tts:
+            profile["tts"] = {
+                "provider": "openai",
+                "openai": {"base_url": model["base_url"], "model": "tts-1", "voice": "alloy"},
+            }
         write(PROFILE / "config.yaml", json.dumps(profile))
     finally:
         os.close(fd)
@@ -207,7 +224,7 @@ def main():
         api = Native(cfg)
         if args.command == "lookup":
             check(args.search, "lookup requires --search")
-            api.permissions()
+            api.permissions(directory=True)
             print(json.dumps(api.lookup(args.search, args.kind, args.room), ensure_ascii=False))
             return
         key = read_private(SECRETS / "model.key", 8192).strip()

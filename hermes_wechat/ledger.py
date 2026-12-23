@@ -38,7 +38,16 @@ def summary(path, *, scope=None):
             )
         cursor, tick, status = feed
         counts = dict(db.execute("SELECT state,count(*) FROM turns GROUP BY state"))
+        media = {}
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='media_intents'"
+        ).fetchone():
+            for kind, state, n in db.execute(
+                "SELECT kind,state,count(*) FROM media_intents JOIN turns USING(key) GROUP BY kind,state"
+            ):
+                media.setdefault(kind, {})[state] = n
         return {
+            "media_sends": media,
             "status": status,
             "cursor": cursor,
             "heartbeat_age": int(time.time()) - tick,
@@ -81,6 +90,11 @@ class Ledger:
                     cursor INTEGER NOT NULL, tick INTEGER NOT NULL, status TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS turns(
                     key TEXT PRIMARY KEY, room TEXT NOT NULL, state TEXT NOT NULL, reply TEXT);
+                CREATE TABLE IF NOT EXISTS media_intents(
+                    key TEXT PRIMARY KEY REFERENCES turns(key), kind TEXT NOT NULL,
+                    source_hash TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS media_jobs(
+                    key TEXT PRIMARY KEY REFERENCES media_intents(key), job_hash TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS replies ON turns(room,reply);
             """)
             scope = digest(cfg.account, own, cfg.owner)
@@ -125,6 +139,29 @@ class Ledger:
                 ).rowcount
                 == 1
             )
+
+    def reserve_media(self, key, kind, source_hash):
+        with self.db:
+            if not self.db.execute(
+                "UPDATE turns SET state='sending' WHERE key=? AND state='running'", (key,)
+            ).rowcount:
+                return False
+            self.db.execute("INSERT INTO media_intents VALUES(?,?,?)", (key, kind, source_hash))
+            return True
+
+    def bind_job(self, key, jid):
+        # Never substitute a later job for one already returned on this send key.
+        value = digest(jid)
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO media_jobs VALUES(?,?)", (key, value))
+            return self.db.execute(
+                "SELECT job_hash FROM media_jobs WHERE key=?", (key,)
+            ).fetchone() == (value,)
+
+    def media_intent(self, key):
+        return self.db.execute(
+            "SELECT kind,source_hash FROM media_intents WHERE key=?", (key,)
+        ).fetchone()
 
     def transition(self, key, previous, state, server_id=None):
         with self.db:

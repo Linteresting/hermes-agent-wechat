@@ -39,9 +39,10 @@ jobs:
           sh deploy/init.sh --native
           docker compose config --quiet
           docker compose -f compose.yaml config --quiet
+          docker compose -f compose.yaml -f compose.native.yaml -f compose.media.yaml config --quiet
           for file in .env local/bridge.json local/model.key local/native.token; do git check-ignore -q "$file"; done
           test -z "$(git status --porcelain)"
       - name: Build and check the non-root container
         run: |
           docker compose build gateway
-          docker compose -f compose.yaml run --rm --no-deps --entrypoint python gateway -c 'import os, sqlite3; assert os.getuid() != 0 and sqlite3.sqlite_version == "3.53.4"; assert len(os.listdir("/app/hermes_wechat")) == 7'
+          docker compose -f compose.yaml run --rm --no-deps --entrypoint python gateway -c 'import os, sqlite3; assert os.getuid() != 0 and sqlite3.sqlite_version == "3.53.4"; assert len(os.listdir("/app/hermes_wechat")) == 8'

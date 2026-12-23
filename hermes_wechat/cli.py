@@ -15,7 +15,7 @@ from pathlib import Path
 import yaml
 
 from . import PLATFORM
-from .config import BridgeError, Settings, check, identifier, private_dir, read_private
+from .config import KINDS, BridgeError, Settings, check, identifier, private_dir, read_private
 from .ledger import summary
 from .native import Native
 
@@ -27,6 +27,7 @@ FILES = (
     "engine.py",
     "ledger.py",
     "native.py",
+    "media.py",
     "plugin.yaml",
 )
 
@@ -102,6 +103,13 @@ def init(path, args):
         poll_seconds=2,
         max_age_seconds=300,
     )
+    if args.receive or args.send or args.tts or args.group_media:
+        raw["media"] = {
+            "receive": args.receive or [],
+            "send": args.send or [],
+            "tts": args.tts,
+            "groups": args.group_media,
+        }
     path.parent.mkdir(mode=0o700, exist_ok=True)
     private_dir(path.parent)
     with tempfile.NamedTemporaryFile(dir=path.parent) as draft:
@@ -292,11 +300,21 @@ def main(argv=None):
     parser.add_argument(
         "--home", type=Path, required=True, help="dedicated Hermes profile directory"
     )
-    parser.add_argument("--version", action="version", version="%(prog)s 0.1.0rc2")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.2.0a1")
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser("init")
     create.add_argument("--account")
     create.add_argument("--owner")
+    create.add_argument(
+        "--receive", nargs="+", choices=KINDS, help="enable receiving these media kinds"
+    )
+    create.add_argument("--send", nargs="+", choices=KINDS, help="enable sending these media kinds")
+    create.add_argument(
+        "--tts", action="store_true", help="allow explicitly requested voice synthesis"
+    )
+    create.add_argument(
+        "--group-media", action="store_true", help="also allow media for authorized groups"
+    )
     create.add_argument("--url", default="http://127.0.0.1:6174")
     create.add_argument("--token-file")
     create.add_argument(
@@ -337,7 +355,7 @@ def main(argv=None):
         if args.command == "lookup":
             check(identifier(args.account), "invalid account ID")
             api = Native(Settings(path.parent, args.url, args.token_file, args.account, "", {}))
-            api.permissions()
+            api.permissions(directory=True)
             api.identity()
             print(json.dumps(api.lookup(args.search, args.kind, args.room), ensure_ascii=False))
         elif args.command == "init":
@@ -363,12 +381,15 @@ def main(argv=None):
                 "owner's direct thread not found",
             )
             check_groups(api, own)
+            from .media import check_library
+
+            check_library(api.cfg)
             info = summary(path.parent / "state.db", scope=(api.cfg.account, own, api.cfg.owner))
             if "cursor" in info:
                 check(newest >= info["cursor"], "Native cursor moved backwards")
                 api.page(info["cursor"])
             print(
-                f"Installation: {installation}. Native online, scoped read/send, owner verified, {len(api.cfg.groups)} group(s) verified, newest cursor {newest}. No send attempted."
+                f"Installation: {installation}. Native online, scoped token, owner verified, {len(api.cfg.groups)} group(s) verified, newest cursor {newest}. No send attempted."
             )
         else:
             if args.apply:

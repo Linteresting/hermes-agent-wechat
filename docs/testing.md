@@ -21,7 +21,7 @@ python -m build --wheel
 准备三份互不混用的环境。
 
 1. 将桥接 wheel 安装到空 Python 虚拟环境，设置 HAW_CLI 为其中的 hermes-wechat 绝对路径。不要把桥接源码放进 PYTHONPATH。
-2. 在全新 Hermes 源码目录执行 `uv sync --frozen --no-dev --extra messaging --python 3.14`，设置 HERMES_BIN 为该环境 .venv/bin/hermes 的绝对路径。Gateway 仅通过安装的七个插件文件加载产品代码。控制命令使用的 PyYAML 无需装入 Gateway 环境。
+2. 在全新 Hermes 源码目录执行 `uv sync --frozen --no-dev --extra messaging --python 3.14`，设置 HERMES_BIN 为该环境 .venv/bin/hermes 的绝对路径。Gateway 仅通过安装的八个插件文件加载产品代码。控制命令使用的 PyYAML 无需装入 Gateway 环境。
 3. 在单独的 Agent WeChat 源码目录用上游 Rust 1.93.1 工具链执行以下命令。构建完先将 wx-dev 复制到构建树外保留原版二进制。
 
 ```bash
@@ -42,13 +42,21 @@ export WX_GROUP_SOURCE=/path/to/wx-dev-groups
 python3 -u tests/simulator.py
 ```
 
-不设置 WX_GROUP_SOURCE 时使用全原版模拟器，只验收私聊和群聊拒绝路径。不要用 python -O 关闭断言。
+不设置 WX_GROUP_SOURCE 时使用全原版模拟器，可验收私聊和群聊拒绝路径。不要用 python -O 关闭断言。
 
 ## 预期与边界
 
-- 用模拟器注册合成账号，签发仅一个账号、read 和 send 两项权限的令牌。验证联系人、群和成员搜索，安装前诊断、群授权清除与恢复、安装预览、安装后验证。
+- 用模拟器注册合成账号，给单个账号签发 read 和 send 令牌，媒体测试增加 media。验证联系人、群和成员搜索，安装前诊断、群授权清除与恢复、安装预览、安装后验证。
 - 运行真正的 `hermes gateway run`，本地 HTTP 服务代替模型。没有替换 Gateway、SDK、权限钩子或版本检查。测试配置关闭自动标题和长期记忆，便于准确计算对话调用和检查会话隔离。
 - 扩展模式共六条授权回复。首轮一次私聊、两位成员在一个群分别 @、同一成员在另一个群 @。正常停止并重启 Gateway 后引用首轮同群回复，最后再发私聊。验证每个会话实际保存的出站消息、调用数量、工具列表和禁止串入的合成标记。
 - 两轮均插入陌生私聊、斜杠指令、手打 @、群背景文本、未授权成员和未授权群。额外插入跨群引用和私聊回执引用。要求这些消息不产生对话回复。
 - 验收停止后的插件清理和账本保留。比较 Gateway 启动后除桥接字段外的全部配置，再重装和卸载，检查文件完整恢复。
 - 以上不能证明外部模型、线上多配置网关、真实微信回执和手机送达。参见[试用检查表](trial.md)。
+
+## v0.2 媒体验收
+
+按上述方式启用隔离环境，在运行 tests/simulator.py 前设置 `HAW_MEDIA=1`。原版 wx-dev 的 receive_media 控制接口产生本地测试数据。启用 WX_GROUP_SOURCE 时还会在测试群引用前一轮的回复并附上图片，要求普通群图、越权成员、未授权群与跨群引用均不产生新回复。
+
+检查模型请求中包含文件节选、图像输入、表情预览与模拟语音转写。测试服务实现 audio/transcriptions 和 audio/speech，返回合成文本与测试音频。检查 Native 出站记录中的实际消息类型，包括预录语音、合成回复、图片和文件。最后发起一次本地表情准备和提交。在该版本模拟器中预期 needs_review / unsupported_media，验证它保持 unknown，不改发图片或文本。
+
+纯文本安装应另外在不设置 HAW_MEDIA 的情况下重跑。该模式不需要 media 权限，也不会安装或启用额外模型工具。

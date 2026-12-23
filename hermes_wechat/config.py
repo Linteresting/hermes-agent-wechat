@@ -5,7 +5,7 @@ import json
 import os
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -84,6 +84,79 @@ def unique(pairs):
     return result
 
 
+KINDS = ("image", "file", "sticker", "voice")
+MAX_MEDIA_BYTES = 16 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class MediaOptions:
+    receive: tuple[str, ...] = ()
+    send: tuple[str, ...] = ()
+    groups: bool = False
+    tts: bool = False
+    max_bytes: int = 8 * 1024 * 1024
+    library: dict = field(default_factory=dict)
+
+    @property
+    def needs_media(self):
+        # Native v4.14 allows creating a preparation with send, but reading its
+        # async job requires media even for a local sticker upload.
+        return bool(
+            self.receive
+            or any(
+                entry["kind"] == "sticker" and "file" in entry for entry in self.library.values()
+            )
+        )
+
+    @classmethod
+    def parse(cls, raw):
+        check(
+            type(raw) is dict
+            and raw.keys() <= {"receive", "send", "groups", "tts", "max_bytes", "library"},
+            "invalid media configuration",
+        )
+        cfg = cls(**raw)
+        for key in ("receive", "send"):
+            kinds = raw.get(key, [])
+            check(
+                type(kinds) is list
+                and all(k in KINDS for k in kinds)
+                and len(kinds) == len(set(kinds)),
+                "invalid media kinds",
+            )
+        check(
+            type(cfg.groups) is bool
+            and type(cfg.tts) is bool
+            and (not cfg.tts or "voice" in cfg.send),
+            "TTS requires voice sending",
+        )
+        check(
+            type(cfg.max_bytes) is int and 1 <= cfg.max_bytes <= MAX_MEDIA_BYTES,
+            "invalid media byte limit",
+        )
+        check(type(cfg.library) is dict and len(cfg.library) <= 100, "invalid media library")
+        for alias, entry in cfg.library.items():
+            check(
+                re.fullmatch(r"[\w-]{1,48}", alias)
+                and type(entry) is dict
+                and entry.get("kind") in cfg.send,
+                "invalid library alias or disabled kind",
+            )
+            if entry["kind"] == "sticker" and set(entry) == {"kind", "saved"}:
+                check(
+                    type(entry["saved"]) is str and re.fullmatch("[0-9a-f]{32}", entry["saved"]),
+                    "invalid saved sticker ID",
+                )
+            else:
+                check(
+                    set(entry) == {"kind", "file"}
+                    and type(entry["file"]) is str
+                    and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", entry["file"]),
+                    "use a single safe filename in the outbox",
+                )
+        return cls(**{**raw, "receive": tuple(cfg.receive), "send": tuple(cfg.send)})
+
+
 @dataclass(frozen=True)
 class Settings:
     directory: Path
@@ -94,6 +167,7 @@ class Settings:
     groups: dict
     poll_seconds: int = 2
     max_age_seconds: int = 300
+    media: MediaOptions = field(default_factory=MediaOptions)
 
     @classmethod
     def load(cls, path):
@@ -103,12 +177,15 @@ class Settings:
         required = {"account", "owner", "url", "token_file"}
         check(
             type(raw) is dict
-            and required <= raw.keys() <= required | {"groups", "poll_seconds", "max_age_seconds"},
+            and required
+            <= raw.keys()
+            <= required | {"groups", "poll_seconds", "max_age_seconds", "media"},
             "missing or unknown configuration fields",
         )
         check(type(raw["token_file"]) is str, "token_file must be a path")
         raw["token_file"] = Path(raw["token_file"])
         raw.setdefault("groups", {})
+        raw["media"] = MediaOptions.parse(raw.get("media", {}))
         cfg = cls(path.parent, **raw)
         endpoint(cfg.url)
         check(identifier(cfg.account) and identifier(cfg.owner), "invalid account or owner ID")

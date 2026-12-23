@@ -1,0 +1,12 @@
+# Only needed to serve operator-selected files, not for receiving or TTS.
+services:
+  gateway:
+    environment:
+      HERMES_WECHAT_OUTBOX: /outbox
+    volumes:
+      - type: bind
+        source: ./local/outbox
+        target: /outbox
+        read_only: true
+        bind:
+          create_host_path: false

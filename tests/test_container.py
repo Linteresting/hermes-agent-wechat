@@ -126,6 +126,7 @@ class ComposeTests(unittest.TestCase):
                 "config.py",
                 "adapter.py",
                 "native.py",
+                "media.py",
                 "plugin.yaml",
             ]
         )

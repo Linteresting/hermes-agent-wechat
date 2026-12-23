@@ -2,6 +2,8 @@
 
 适用于 Linux Docker Engine 和支持 `docker compose up --wait` 的 Compose v2 或更新版本。首次构建需要访问 Docker Hub、GitHub、Debian、SQLite 和 Python 软件仓库。镜像使用 Hermes v1.0.8 的原版源码与依赖锁、Python 3.14、SQLite 3.53.4。不要在自己的 Hermes 安装目录或微信数据目录里解压、构建项目。
 
+默认使用纯文本授权。接收图片、文件、表情或语音，以及本地制作表情需要额外的 media 权限。签发令牌前请先参阅[媒体模式](media.md)。
+
 ## 选择一种安装方式
 
 ### A. 连接已经登录的 Native
@@ -9,7 +11,7 @@
 在独立目录运行 `sh deploy/init.sh`。这会生成不含密钥的 `.env` 和私有 `local/` 目录。初始化拒绝覆盖已有文件。
 
 1. 确认 Native 在同一台 Linux 主机的数字回环地址提供 HTTP，例为 `http://127.0.0.1:6174`。Gateway 使用 Linux host 网络，不对外发布额外端口。不要使用主机名、远程地址或其他容器内单独的回环地址。
-2. 用 Native 的令牌管理为**单个账号**创建仅有 read 与 send 权限的令牌。将令牌原文或 `wx tokens create --json` 生成的完整 JSON 放进 `local/native.token`。只放一个令牌，勿提交到仓库。确认该账号没有其他机器人正在自动回复。
+2. 用 Native 的令牌管理为**单个账号**创建仅有 read 与 send 权限的文本令牌。将令牌原文或 `wx tokens create --json` 生成的完整 JSON 放进 `local/native.token`。只放一个令牌，勿提交到仓库。确认该账号没有其他机器人正在自动回复。
 3. 跳到下文“填写连接信息”。
 
 ### B. 独立部署官方 Native
@@ -88,11 +90,11 @@ docker compose exec gateway python /app/start.py status
 | 现象 | 处理 |
 |---|---|
 | 私有文件或权限错误 | 检查 `ls -ln local` 与 `.env` 中的 UID/GID。普通用户初始化使用当前身份，root 初始化将文件交给 10001。Linux 文件密钥沿用宿主权限，不能依靠 Compose 自动改属主。仅修复新建的本地配置，不要对现有微信目录递归改权 |
-| 令牌范围错误 | 使用单账号、精确 read 与 send 的 scoped 令牌。不要加入 admin、login、media、通配账号或其他权限 |
+| 令牌范围错误 | 使用单账号的 scoped 令牌，按启用的媒体能力精确配置权限。不要加入 admin、login、通配账号或其他权限 |
 | 账号离线或连接失败 | 确认扫码完成、账号正确、Native 进程可达。A 模式看宿主回环地址，B 模式看 native 是否健康。恢复后再次 up |
 | 群成员未确认 | 确认已有群会话，并在 Native 刷新成员缓存。缓存不完整时桥接拒绝回复 |
 | 无回复但 Gateway 正常 | 检查消息是否已过期、是否使用真正的微信 @、是否是白名单成员，核对模型服务地址和密钥。连接状态与模型可用性分开判断 |
 | 源码校验失败 | 检查下载是否中断、上游归档是否变化。不要跳过摘要校验 |
 | 更改登录和身份后被拒绝 | 不要覆盖旧账本。切换用户应使用全新的项目目录及卷，旧实例停止后再启用 |
 
-当前验证范围为 Linux x86-64。Docker Desktop、rootless Docker、远程 Docker 主机及其他架构尚未验证。Compose 模式只支持文本和 OpenAI 兼容模型。使用其他 Hermes 模型或复用已配置的模型登录请参考 [手动安装](../README.md#手动安装到已有-hermes)。
+当前验证范围为 Linux x86-64。Docker Desktop、rootless Docker、远程 Docker 主机及其他架构尚未验证。Compose 模式使用 OpenAI 兼容接口。使用其他 Hermes 模型或复用已配置的模型登录请参考 [手动安装](../README.md#手动安装到已有-hermes)。

@@ -1,8 +1,10 @@
 """Small, bounded HTTP client for Agent WeChat Native. Never retries a POST."""
 
+import hashlib
 import http.client
 import json
 import re
+import secrets
 from urllib.parse import quote, urlencode
 
 from .config import BridgeError, check, endpoint, identifier, unique
@@ -34,12 +36,18 @@ class Native:
         self.base = "/v1/accounts/" + segment(cfg.account)
         self._token = cfg.token()
 
-    def request(self, path, *, body=None, key=None, missing=False, status=False):
+    def request(
+        self, path, *, body=None, key=None, missing=False, status=False, upload=None, limit=None
+    ):
         conn = http.client.HTTPConnection(self.host, self.port, timeout=6)
         headers = {"Authorization": "Bearer " + self._token, "Accept": "application/json"}
         payload = None
-        if body is not None:
-            headers.update({"Idempotency-Key": key, "Content-Type": "application/json"})
+        if key:
+            headers["Idempotency-Key"] = key
+        if upload:
+            payload, headers["Content-Type"] = upload
+        elif body is not None:
+            headers["Content-Type"] = "application/json"
             payload = json.dumps(body, ensure_ascii=False).encode()
         try:
             conn.request(
@@ -53,7 +61,18 @@ class Native:
                 return None
             if r.status == 410:
                 raise BridgeError("Native cursor expired; inspect backlog before rebasing")
-            check(r.status == (202 if payload else 200), f"Native HTTP {r.status}")
+            expected = 201 if upload else (202 if payload else 200)
+            check(r.status == expected, f"Native HTTP {r.status}")
+            if limit is not None:
+                check(r.length is None or r.length <= limit, "media exceeds byte limit")
+                chunk = r.read(limit + 1)
+                check(0 < len(chunk) <= limit and r.length in (0, None), "invalid media length")
+                return (
+                    chunk,
+                    r.getheader("Content-Type", "").partition(";")[0].lower(),
+                    r.getheader("ETag"),
+                    r.getheader("X-Source-SHA256"),
+                )
             data = r.read(1_048_577)
             check(len(data) <= 1_048_576, "Native response too large")
             result = json.loads(data, object_pairs_hook=unique)
@@ -64,16 +83,49 @@ class Native:
         finally:
             conn.close()
 
-    def permissions(self):
+    def upload(self, name, data):
+        check(
+            type(data) is bytes
+            and 0 < len(data) <= self.cfg.media.max_bytes
+            and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", name),
+            "invalid upload",
+        )
+        boundary = secrets.token_hex(24)
+        kind = "application/octet-stream"
+        prefix = (
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            f"Content-Type: {kind}\r\n\r\n"
+        ).encode()
+        body = prefix + data + f"\r\n--{boundary}--\r\n".encode()
+        row = self.request("/uploads", upload=(body, "multipart/form-data; boundary=" + boundary))
+        check(
+            identifier(row.get("id"))
+            and row.get("name") == name
+            and row.get("mediaType") == kind
+            and row.get("byteLength") == len(data)
+            and row.get("sha256") == hashlib.sha256(data).hexdigest(),
+            "upload metadata mismatch",
+        )
+        return row["id"]
+
+    def permissions(self, *, directory=False):
         info = self.request("", status=True)
         auth = info.get("auth")
+        expected = ["read", "send"]
+        if getattr(self.cfg, "media", None) and self.cfg.media.needs_media:
+            expected = ["media", "read", "send"]
         check(
             type(auth) is dict
             and auth.get("kind") == "scoped"
             and auth.get("accounts") == [self.cfg.account]
             and type(auth.get("scopes")) is list
-            and sorted(auth["scopes"]) == ["read", "send"],
-            "use a scoped Native token for this account with only read and send",
+            and all(type(k) is str for k in auth["scopes"])
+            and (
+                sorted(auth["scopes"]) == expected
+                or directory
+                and sorted(auth["scopes"]) == ["media", "read", "send"]
+            ),
+            "use a scoped Native token for this account with only " + ", ".join(expected),
         )
 
     def lookup(self, search, kind, room=None):

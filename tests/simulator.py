@@ -83,6 +83,7 @@ def check_simulator(root, stack):
     def api(path, body=None, key=None):
         return request(hub["endpoint"], token, "/v1/accounts" + path, body, key)
 
+    media = os.getenv("HAW_MEDIA") == "1"
     extended = bool(os.getenv("WX_GROUP_SOURCE"))
     rooms = control("seed_groups", count=3)["groups"]
     one, two, denied = rooms
@@ -102,7 +103,11 @@ def check_simulator(root, stack):
         hub["endpoint"],
         token,
         "/v1/tokens",
-        dict(name="trial", accounts=["personal"], scopes=["read", "send"]),
+        dict(
+            name="trial",
+            accounts=["personal"],
+            scopes=["read", "send", "media"] if media else ["read", "send"],
+        ),
     )
     token = grant["token"]
     token_file = root / "trial.token"
@@ -183,6 +188,11 @@ def check_simulator(root, stack):
         "--group",
         two + "=sim_mei",
     )
+    if media:
+        from media_smoke import configure, exercise
+
+        configure(home, endpoint)
+        before = config.read_bytes()
     cli("doctor")
     group_config = home / "wechat-native/bridge.json"
     saved = group_config.read_bytes()
@@ -273,11 +283,17 @@ def check_simulator(root, stack):
                 if extended:
                     roundtrip(one, f"quote:{original}:trial-after-restart", "sim_mei")
                 roundtrip("sim_mei", "synthetic question second")
+            if cycle == 2 and media:
+                if extended:
+                    from media_smoke import group_media
+
+                    group_media(control, calls, replies, wait_for, one, two, denied, original)
+                exercise(control, api, calls, replies, state, wait_for)
             assert not replies(denied)
             print("Verified", len(expected), "replies", flush=True)
             stop(p)
             assert status()[0] == "stopped"
-    for index, (messages, tools) in enumerate(calls):
+    for index, (messages, tools) in enumerate(calls[: len(expected)]):
         raw = json.dumps(messages)
         for marker in [
             "trial-denied",

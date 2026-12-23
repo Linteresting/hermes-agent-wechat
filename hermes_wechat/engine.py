@@ -1,4 +1,4 @@
-"""The bridge holds only one active turn. Files, commands and unsolicited outputs are denied."""
+"""The bridge holds only one active turn. All sends belong to an authorized event."""
 
 import asyncio
 import logging
@@ -6,6 +6,7 @@ import time
 from dataclasses import dataclass
 from datetime import datetime
 
+from . import media
 from .config import BridgeError, check, identifier
 from .ledger import Ledger, digest
 from .native import Native, cursor
@@ -22,6 +23,8 @@ class Turn:
     kind: str
     text: str
     created: float
+    media_kind: str | None = None
+    server_id: str | None = None
 
 
 def timestamp(value):
@@ -85,9 +88,19 @@ class Engine:
             if self.stopping:
                 return
             data = await asyncio.to_thread(self.api.receipt, key)
-            state, sid = receipt_state(self.cfg.account, room, data)
+            state, sid = self.verdict(key, room, data)
             if state != "unknown":
                 self.ledger.transition(key, "unknown", state, sid)
+
+    def verdict(self, key, room, data):
+        intent = self.ledger.media_intent(key)
+        if intent:
+            if not media.matches_job(
+                self.cfg.account, room, *intent, data
+            ) or not self.ledger.bind_job(key, data["id"]):
+                return "unknown", None
+            return media.media_receipt(self.cfg.account, room, *intent, data)
+        return receipt_state(self.cfg.account, room, data)
 
     async def read(self, mid, chat, created):
         if not fresh(self.cfg, created) or (chat != self.cfg.owner and chat not in self.cfg.groups):
@@ -102,6 +115,18 @@ class Engine:
             "message identity mismatch",
         )
         sender, text = msg.get("senderId"), msg.get("body")
+        attachment = media.incoming_kind(msg)
+        if attachment:
+            if attachment not in self.cfg.media.receive or (
+                chat != self.cfg.owner and not self.cfg.media.groups
+            ):
+                return None
+            text = {
+                "image": "请查看这张图片。",
+                "file": "请查看这个附件。",
+                "sticker": "请查看这个表情包。",
+                "voice": "请根据这条语音回复。",
+            }[attachment]
         if (
             msg.get("direction") != "incoming"
             or not identifier(sender)
@@ -114,7 +139,7 @@ class Engine:
         ):
             return None
         quoted = msg.get("type") == 49 and msg.get("appMessageType") == 57
-        if type(msg.get("type")) is not int or (msg["type"] != 1 and not quoted):
+        if type(msg.get("type")) is not int or (msg["type"] != 1 and not quoted and not attachment):
             return None
         if chat == self.cfg.owner:
             if sender != chat:
@@ -135,7 +160,7 @@ class Engine:
             if not mentioned:
                 ref = msg.get("quote")
                 if not (
-                    quoted
+                    (quoted or attachment in ("image", "voice", "sticker"))
                     and type(ref) is dict
                     and ref.get("state") in ("embedded", "missing")
                     and ref.get("senderId") == self.own
@@ -158,7 +183,7 @@ class Engine:
             "thread identity mismatch",
         )
         key = "hw-" + digest(self.cfg.account, self.own, mid)
-        return Turn(key, mid, chat, sender, kind, text, created)
+        return Turn(key, mid, chat, sender, kind, text, created, attachment, msg.get("serverId"))
 
     async def process(self, dispatch):
         check(await asyncio.to_thread(self.api.identity) == self.own, "Native identity changed")
@@ -201,15 +226,8 @@ class Engine:
         self.ledger.beat("running")
         return len(items)
 
-    async def reply(self, turn, text):
-        if (
-            self.stopping
-            or self.active is not turn
-            or type(text) is not str
-            or not text.strip()
-            or len(text.encode("utf-8")) > 4096
-            or "\0" in text
-        ):
+    async def valid(self, turn):
+        if self.stopping or self.active is not turn:
             return False
         own = current = None
         try:
@@ -226,21 +244,58 @@ class Engine:
         ):
             self.ledger.transition(turn.key, "running", "withheld")
             return False
+        return True
+
+    async def receive(self, turn):
+        check(
+            self.active is turn and turn.media_kind in self.cfg.media.receive, "inactive media turn"
+        )
+        attachment = await asyncio.to_thread(media.download, self.api, turn)
+        check(await self.valid(turn), "message changed during download")
+        return attachment
+
+    async def reply_asset(self, turn, kind, attachment):
+        if (
+            kind not in self.cfg.media.send
+            or (turn.kind == "group" and not self.cfg.media.groups)
+            or not await self.valid(turn)
+        ):
+            return False
+        source = await asyncio.to_thread(media.prepare_source, self.api, turn, kind, attachment)
+        if not await self.valid(turn):
+            return False
+        if not self.ledger.reserve_media(turn.key, kind, digest(source.get("sourceId"))):
+            return False
+        body = {"threadId": turn.chat, "kind": kind, **source}
+        return await self._submit(
+            turn, asyncio.to_thread(self.api.request, "/sends", body=body, key=turn.key)
+        )
+
+    async def reply(self, turn, text):
+        if (
+            type(text) is not str
+            or not text.strip()
+            or len(text.encode("utf-8")) > 4096
+            or "\0" in text
+            or not await self.valid(turn)
+        ):
+            return False
         if not self.ledger.transition(turn.key, "running", "sending"):
             return False
+        return await self._submit(turn, asyncio.to_thread(self.api.send, turn.chat, text, turn.key))
+
+    async def _submit(self, turn, call):
         # From this point even a timeout or cancellation is a possible submission.
         state, sid = "unknown", None
         try:
-            submission = asyncio.create_task(
-                asyncio.to_thread(self.api.send, turn.chat, text, turn.key)
-            )
+            submission = asyncio.create_task(call)
             try:
                 response = await asyncio.shield(submission)
             except asyncio.CancelledError:
                 # A thread may still be writing. Keep ownership until its bounded HTTP call ends.
                 await asyncio.gather(submission, return_exceptions=True)
                 raise
-            state, sid = receipt_state(self.cfg.account, digest(turn.chat), response)
+            state, sid = self.verdict(turn.key, digest(turn.chat), response)
             # Native normally queues a send. Give the receipt a short chance to settle
             # before reporting the final outcome to Hermes. There is still only one POST.
             for delay in (0.25, 0.5, 1.0):
@@ -248,7 +303,7 @@ class Engine:
                     break
                 await asyncio.sleep(delay)
                 response = await asyncio.to_thread(self.api.receipt, turn.key)
-                state, sid = receipt_state(self.cfg.account, digest(turn.chat), response)
+                state, sid = self.verdict(turn.key, digest(turn.chat), response)
         except BridgeError:
             pass
         finally:

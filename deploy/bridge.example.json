@@ -3,6 +3,7 @@
   "account": "personal",
   "owner": "REPLACE_OWNER",
   "groups": {},
+  "media": {"receive": [], "send": [], "groups": false, "tts": false, "library": {}},
   "poll_seconds": 2,
   "max_age_seconds": 300,
   "model": {

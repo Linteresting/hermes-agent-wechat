@@ -5,6 +5,7 @@
 !hermes_wechat/engine.py
 !hermes_wechat/ledger.py
 !hermes_wechat/native.py
+!hermes_wechat/media.py
 !hermes_wechat/plugin.yaml
 !deploy/start.py
 !LICENSE
