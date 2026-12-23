@@ -1,6 +1,6 @@
 # Hermes Agent WeChat
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.2.0-alpha.1 开发预览。默认仍为纯文本，媒体功能需要显式启用。** 两个上游均无需修改。桥接独立维护，未获微信官方认证。
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.2.0-alpha.2 开发预览。默认仍为纯文本，媒体功能需要显式启用。** 两个上游均无需修改。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|
@@ -20,7 +20,7 @@
 
 推荐 Linux 上的 Docker Compose v2。镜像自带独立 Hermes v1.0.8 和桥接插件。可连接已登录的 Agent WeChat Native，也可以拉起独立的官方 Native v4.14.0 容器。模型使用 OpenAI Chat Completions 兼容接口。无需在宿主机安装 Python。
 
-下载源码并进入仓库根目录。**选择一种方式**，使用未接入其他机器人的测试账号。请勿让多个桥同时消费同一个微信账号。
+从 [Releases](https://github.com/Linteresting/hermes-agent-wechat/releases) 下载以 `-source.zip` 结尾的附件，解压并进入仓库根目录。**选择一种方式**，使用未接入其他机器人的测试账号。请勿让多个桥同时消费同一个微信账号。
 
 **已有本机 Native**，请运行 `sh deploy/init.sh`。将只限目标账号的令牌（文本模式仅 read 和 send，媒体权限见上文）放入 `local/native.token`。这一模式使用 Linux 宿主机网络访问已有回环服务。
 
@@ -63,7 +63,7 @@ docker compose ps
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install ./hermes_agent_wechat-0.2.0a1-py3-none-any.whl
+.venv/bin/python -m pip install ./hermes_agent_wechat-0.2.0a2-py3-none-any.whl
 export HERMES_HOME="$HOME/.hermes"
 hw() { .venv/bin/hermes-wechat --home "$HERMES_HOME" "$@"; }
 hw --version
