@@ -1,0 +1,12 @@
+{
+  "url": "http://127.0.0.1:6174",
+  "account": "personal",
+  "owner": "REPLACE_OWNER",
+  "groups": {},
+  "poll_seconds": 2,
+  "max_age_seconds": 300,
+  "model": {
+    "name": "REPLACE_MODEL",
+    "base_url": "https://api.openai.com/v1"
+  }
+}

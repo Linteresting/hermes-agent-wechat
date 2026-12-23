@@ -1,0 +1,10 @@
+**
+!hermes_wechat/__init__.py
+!hermes_wechat/adapter.py
+!hermes_wechat/config.py
+!hermes_wechat/engine.py
+!hermes_wechat/ledger.py
+!hermes_wechat/native.py
+!hermes_wechat/plugin.yaml
+!deploy/start.py
+!LICENSE

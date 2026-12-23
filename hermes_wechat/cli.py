@@ -292,7 +292,7 @@ def main(argv=None):
     parser.add_argument(
         "--home", type=Path, required=True, help="dedicated Hermes profile directory"
     )
-    parser.add_argument("--version", action="version", version="%(prog)s 0.1.0rc1")
+    parser.add_argument("--version", action="version", version="%(prog)s 0.1.0rc2")
     sub = parser.add_subparsers(dest="command", required=True)
     create = sub.add_parser("init")
     create.add_argument("--account")

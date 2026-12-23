@@ -26,3 +26,22 @@ jobs:
           cd "$RUNNER_TEMP"
           trial/bin/hermes-wechat --version
           trial/bin/python -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate the two deployment modes without credentials
+        run: |
+          sh -n deploy/init.sh
+          sh -n deploy/native.sh
+          sh deploy/init.sh --native
+          docker compose config --quiet
+          docker compose -f compose.yaml config --quiet
+          for file in .env local/bridge.json local/model.key local/native.token; do git check-ignore -q "$file"; done
+          test -z "$(git status --porcelain)"
+      - name: Build and check the non-root container
+        run: |
+          docker compose build gateway
+          docker compose -f compose.yaml run --rm --no-deps --entrypoint python gateway -c 'import os, sqlite3; assert os.getuid() != 0 and sqlite3.sqlite_version == "3.53.4"; assert len(os.listdir("/app/hermes_wechat")) == 7'

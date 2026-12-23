@@ -1,0 +1,43 @@
+# Linux, Native already listening on a loopback IP. For an isolated pair also
+# pass -f compose.native.yaml (no host networking for the pair).
+services:
+  gateway:
+    build: .
+    user: "${BRIDGE_UID:-10001}:${BRIDGE_GID:-10001}"
+    network_mode: host
+    init: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,mode=1777,size=128m
+    volumes:
+      - bridge-state:/data
+    secrets:
+      - bridge.json
+      - native.token
+      - model.key
+    restart: "on-failure:3"
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "/opt/hermes/.venv/bin/python", "/app/start.py", "health"]
+      interval: 15s
+      timeout: 8s
+      start_period: 60s
+      retries: 3
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  bridge-state:
+
+secrets:
+  bridge.json:
+    file: ./local/bridge.json
+  native.token:
+    file: ./local/native.token
+  model.key:
+    file: ./local/model.key

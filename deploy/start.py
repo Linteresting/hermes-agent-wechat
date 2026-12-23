@@ -1,0 +1,236 @@
+"""Entrypoint for a dedicated Compose volume, never a host Hermes profile."""
+
+import argparse
+import fcntl
+import ipaddress
+import json
+import os
+import shutil
+import sqlite3
+import sys
+import tempfile
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import hermes_wechat
+from hermes_wechat.config import BridgeError, Settings, check, private_dir, read_private, unique
+from hermes_wechat.ledger import summary
+from hermes_wechat.native import Native
+
+HOME = Path("/data/user")
+PROFILE = HOME / "profile"
+STATE = HOME / "bridge"
+SECRETS = Path("/run/secrets")
+RUN = Path("/tmp/bridge")
+LEDGER = STATE / "state.db"
+
+
+def model_config(value):
+    check(
+        type(value) is dict and value.keys() == {"name", "base_url"},
+        "model must have name and base_url",
+    )
+    name, base = value["name"], value["base_url"]
+    check(
+        type(name) is str
+        and 0 < len(name) <= 200
+        and name != "REPLACE_MODEL"
+        and not any(c.isspace() or ord(c) < 32 for c in name),
+        "set model.name",
+    )
+    check(
+        type(base) is str and not any(c.isspace() or ord(c) < 32 for c in base), "invalid model URL"
+    )
+    parsed = urlsplit(base)
+    try:
+        local = ipaddress.ip_address(parsed.hostname or "").is_loopback
+    except ValueError:
+        local = False
+    check(
+        parsed.hostname
+        and parsed.username is None
+        and not parsed.query
+        and not parsed.fragment
+        and parsed.port != 0
+        and (parsed.scheme == "https" or (parsed.scheme == "http" and local)),
+        "model.base_url requires HTTPS or numeric loopback HTTP",
+    )
+    return {
+        "provider": "custom",
+        "default": name,
+        "base_url": base.rstrip("/"),
+        "api_mode": "chat_completions",
+    }
+
+
+def read_token(text):
+    if text.startswith("{"):
+        # wx tokens create --json returns a token and non-secret grant metadata.
+        payload = json.loads(text, object_pairs_hook=unique)
+        check(type(payload) is dict, "invalid token response")
+        text = payload.get("token")
+    check(type(text) is str and text.strip(), "configure local/native.token")
+    return text.strip()
+
+
+def write(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+        f.write(data.encode())
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name, path)
+
+
+def prepare(folder, lookup=False):
+    raw = json.loads(read_private(SECRETS / "bridge.json"), object_pairs_hook=unique)
+    check(type(raw) is dict and "token_file" not in raw, "invalid bridge.json")
+    model = raw.pop("model", None)
+    if lookup:
+        raw.update(owner="directory-query", groups={})
+    else:
+        check(raw.get("owner") != "REPLACE_OWNER", "set owner to the exact direct chat ID")
+        model = model_config(model)
+    write(folder / "native.token", read_token(read_private(SECRETS / "native.token").strip()))
+    raw["token_file"] = str(folder / "native.token")
+    path = folder / "bridge.json"
+    write(path, json.dumps(raw))
+    return Settings.load(path), model
+
+
+def validate(api):
+    api.permissions()
+    own = api.identity()
+    _, head = api.page()
+    cfg = api.cfg
+    info = summary(LEDGER, scope=(cfg.account, own, cfg.owner))
+    if "cursor" in info:
+        check(head >= info["cursor"], "Native log moved backwards")
+        api.page(info["cursor"])
+    for chat in [cfg.owner, *cfg.groups]:
+        thread = api.thread(chat)
+        check(
+            thread
+            and thread.get("accountId") == cfg.account
+            and thread.get("id") == thread.get("peerId") == chat
+            and not thread.get("deleted")
+            and thread.get("kind") == ("direct" if chat == cfg.owner else "group"),
+            "owner or group thread not found; verify IDs and sync Native",
+        )
+        for member in cfg.groups.get(chat, []):
+            check(member != own and api.member(chat, member), "unconfirmed group member")
+    print(f"Native online. Owner and {len(cfg.groups)} group(s) verified. No send attempted.")
+
+
+def configure(cfg, model):
+    # Only disposable generated configuration is updated. State survives image upgrades.
+    for directory in (HOME, PROFILE, STATE, PROFILE / "plugins"):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        private_dir(directory)
+    marker = PROFILE / ".managed-by-hermes-agent-wechat"
+    if not marker.exists():
+        check(
+            not (PROFILE / "config.yaml").exists()
+            and not (PROFILE / "plugins" / "wechat-native").exists(),
+            "refusing an unmanaged Hermes profile",
+        )
+        write(marker, "1")
+    check(read_private(marker) == "1", "unsupported managed profile")
+    fd = os.open(STATE / "consumer.lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        plugin = PROFILE / "plugins" / "wechat-native"
+        with tempfile.TemporaryDirectory(dir=plugin.parent) as tmp:
+            stage = Path(tmp) / "wechat-native"
+            shutil.copytree(Path(hermes_wechat.__file__).parent, stage)
+            if plugin.exists():
+                check(plugin.is_dir() and not plugin.is_symlink(), "unsafe managed plugin")
+                plugin.rename(Path(tmp) / "previous")
+            stage.rename(plugin)
+        raw = json.loads(read_private(cfg.directory / "bridge.json"))
+        # Keep the actual scoped token in tmpfs, never in persistent configuration.
+        RUN.mkdir(mode=0o700, exist_ok=True)
+        private_dir(RUN)
+        write(RUN / "native.token", cfg.token())
+        raw["token_file"] = str(RUN / "native.token")
+        write(STATE / "bridge.json", json.dumps(raw))
+        profile = dict(
+            model=model,
+            updates={"check": False},
+            memory={"memory_enabled": False, "user_profile_enabled": False},
+            auxiliary={"title_generation": {"enabled": False}},
+            plugins={"enabled": ["wechat-native"]},
+            platform_toolsets={"wechat_native": ["no_mcp"]},
+            platforms={
+                "wechat_native": dict(
+                    enabled=True,
+                    typing_indicator=False,
+                    gateway_restart_notification=False,
+                    extra={"bridge_config": str(STATE / "bridge.json")},
+                )
+            },
+        )
+        write(PROFILE / "config.yaml", json.dumps(profile))
+    finally:
+        os.close(fd)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("command", choices=("run", "doctor", "lookup", "health", "status"))
+    parser.add_argument("--search")
+    parser.add_argument("--kind", choices=("direct", "group"), default="direct")
+    parser.add_argument("--room")
+    args = parser.parse_args()
+    os.umask(0o077)
+    check(os.geteuid() != 0, "use a non-root BRIDGE_UID")
+    if args.command in ("health", "status"):
+        report = summary(LEDGER)
+        if args.command == "status":
+            print(json.dumps(report))
+            return
+        state = json.loads((PROFILE / "gateway_state.json").read_text())
+        adapter = state.get("platforms", {}).get("wechat_native", {})
+        check(
+            state.get("gateway_state") == "running"
+            and adapter.get("state") == "connected"
+            and state.get("pid") == adapter.get("writer_pid")
+            and state["pid"] == int((RUN / "pid").read_text())
+            and report.get("status") in ("running", "processing")
+            and 0 <= report["heartbeat_age"] < (330 if report["status"] == "processing" else 130),
+            "gateway or bridge not ready",
+        )
+        os.kill(state["pid"], 0)
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        folder = Path(tmp)
+        cfg, model = prepare(folder, lookup=args.command == "lookup")
+        api = Native(cfg)
+        if args.command == "lookup":
+            check(args.search, "lookup requires --search")
+            api.permissions()
+            print(json.dumps(api.lookup(args.search, args.kind, args.room), ensure_ascii=False))
+            return
+        key = read_private(SECRETS / "model.key", 8192).strip()
+        check(
+            key and key.isascii() and not any(c.isspace() or ord(c) < 32 for c in key),
+            "configure local/model.key",
+        )
+        validate(api)
+        if args.command == "doctor":
+            print("Model settings present. Model connectivity has not been tested.")
+            return
+        configure(cfg, model)
+        write(RUN / "pid", str(os.getpid()))
+        os.environ.update(OPENAI_API_KEY=key, OPENAI_BASE_URL=model["base_url"])
+    os.execv("/opt/hermes/.venv/bin/hermes", ["hermes", "gateway", "run"])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except BridgeError as exc:
+        sys.exit(str(exc))
+    except (OSError, ValueError, KeyError, TypeError, sqlite3.Error) as exc:
+        sys.exit(
+            f"Check local files, private permissions, UID and configuration ({type(exc).__name__})"
+        )

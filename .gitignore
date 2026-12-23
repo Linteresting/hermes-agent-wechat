@@ -24,3 +24,16 @@ auth.json
 *.sqlite3*
 *.secret
 *.credentials
+
+# Docker Compose local configuration, secrets and state
+/local/
+/secrets/
+/data/
+compose.override.*
+*.local.yaml
+*.local.yml
+*.local.json
+*.key.*
+*.token.*
+*.bak
+*.bak.*

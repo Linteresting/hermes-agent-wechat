@@ -1,6 +1,6 @@
 # Hermes Agent WeChat
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本。**v0.1.0-rc.1 供小范围试用。** 两个上游均无需修改。桥接独立维护，未获微信官方认证。
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本。**v0.1.0-rc.2 供小范围试用。** 两个上游均无需修改。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|
@@ -11,7 +11,43 @@
 
 在 Linux x86-64 上用 Hermes v1.0.8 和 Agent WeChat v4.14.0 验证了安装、两个群、多个成员、重启和卸载。使用官方开发 Hub、合成消息及本地模型替身。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
 
-## 1. 准备独立环境
+## Docker Compose 快速开始
+
+推荐 Linux 上的 Docker Compose v2。镜像自带独立 Hermes v1.0.8 和桥接插件。可连接已登录的 Agent WeChat Native，也可以拉起独立的官方 Native v4.14.0 容器。模型使用 OpenAI Chat Completions 兼容接口。无需在宿主机安装 Python。
+
+下载源码并进入仓库根目录。**选择一种方式**，使用未接入其他机器人的测试账号。请勿让多个桥同时消费同一个微信账号。
+
+**已有本机 Native**，请运行 `sh deploy/init.sh`。将只限目标账号且仅有 read 与 send 权限的令牌放入 `local/native.token`。这一模式使用 Linux 宿主机网络访问已有回环服务。
+
+**从零启动独立 Native**，请运行以下命令。首次需要本人扫码确认。账号槽位名默认 personal。
+
+```bash
+sh deploy/init.sh --native
+sh deploy/native.sh start
+sh deploy/native.sh create
+sh deploy/native.sh login
+sh deploy/native.sh token
+```
+
+两种方式接下来的操作相同。
+
+1. 编辑 `local/bridge.json`，设置 Native 地址、账号、主人私聊 ID、模型名称和接口地址。群聊默认关闭。将模型 API 密钥单独放入 `local/model.key`，保持三个本地文件权限为 0600。初始化生成的 `.env` 仅存 Compose 文件选择和容器 UID、GID。
+2. 执行下面的命令构建、只读预检和启动。预检不调用模型，也不发送微信。首次构建会从上游下载依赖。
+
+```bash
+docker compose build gateway
+docker compose run --rm gateway doctor
+docker compose up -d --wait
+docker compose ps
+```
+
+后续启动使用 `docker compose up -d --wait`。更改配置后需重建 Gateway 容器。停止时使用 `docker compose down` 并保留数据卷。不要执行 `down -v`。
+
+[完整 Compose 指南](docs/docker.md)包含 ID 查询、群聊配置、权限排查、重启更新和备份说明。真实微信登录、模型凭据和真机送达需由部署者验收。
+
+## 手动安装到已有 Hermes
+
+### 1. 准备独立环境
 
 选一个独立的 Linux 账号或测试机。安装官方 Hermes，完成模型设置，确认能正常对话并已有 `config.yaml`。停下这个测试 Gateway 后操作。不要将插件接入已经有桥接程序在消费的微信账号。
 
@@ -22,7 +58,7 @@
 
 ```bash
 python3 -m venv .venv
-.venv/bin/python -m pip install ./hermes_agent_wechat-0.1.0rc1-py3-none-any.whl
+.venv/bin/python -m pip install ./hermes_agent_wechat-0.1.0rc2-py3-none-any.whl
 export HERMES_HOME="$HOME/.hermes"
 hw() { .venv/bin/hermes-wechat --home "$HERMES_HOME" "$@"; }
 hw --version
@@ -30,7 +66,7 @@ hw --version
 
 使用源码时，将 wheel 路径改为源码根目录 `.`。以下命令都在同一个终端和目录运行。新终端需重新定义上面的函数和环境变量。
 
-## 2. 找到正确的联系人和群
+### 2. 找到正确的联系人和群
 
 先让主人与机器人产生一个普通私聊会话。设置本机参数。账号 ID 来自 Native，令牌路径必须为绝对路径。搜索仅向本机 Native 读取资料，最多展示 20 条 ID 和显示名，结果含隐私，勿公开。
 
@@ -46,7 +82,7 @@ lookup --room 'example_room@chatroom' --search '成员昵称'
 
 名字可能重复，按 ID 确认身份。没有结果时先检查账号、同步和群成员缓存。返回 `more: true` 时请缩小搜索范围。不会自动用第一个搜索结果授权。
 
-## 3. 初始化、预检、安装
+### 3. 初始化、预检、安装
 
 ```bash
 hw init --account "$ACCOUNT" --owner 'example_owner' --url "$URL" --token-file "$TOKEN_FILE"
@@ -62,7 +98,7 @@ hw doctor
 
 `install` 只预览，带 `--apply` 才写入。它安装七个运行文件到 `plugins/wechat-native`，启用 `wechat_native` 平台和限制工具策略。会重新序列化 YAML，注释和格式可能变化。原始配置保存在 `wechat-native/config.before.yaml`。重复键与 YAML 别名不受支持。
 
-## 4. 可选群聊
+### 4. 可选群聊
 
 在网关停止时执行。**每次提交将替换整个群名单**。分隔符使用英文字符，成员必须是准确 ID。以下命令演示先预览再应用两个群的授权。
 
@@ -74,7 +110,7 @@ hw doctor
 
 也可在 init 时重复传入 `--group`。禁用所有群使用 `hw groups --clear --apply`，支持离线清空。在同一个群中，不在名单里的成员即使 @ 也不会触发。普通文本写出的 @、@所有人、私聊回执或其他群的引用均不触发。只有同群内本桥有确认记录且能核实来自本账号的引用才会触发。缺少身份资料时会放弃回复。每个群成员的会话键独立，群内回复对全群可见。
 
-## 5. 启动与回退
+### 5. 启动与回退
 
 在专用环境前台执行 `hermes gateway run`。不要额外启动第二个网关。另一终端可用 `.venv/bin/hermes-wechat --home "$HOME/.hermes" status` 检查本地状态。首次启动从最新游标开始，等 running 后再测试。按 Ctrl+C 正常停止。
 

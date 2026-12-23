@@ -1,0 +1,30 @@
+# Optional, separate Native account. Both services share a private loopback.
+services:
+  gateway:
+    network_mode: service:native
+    depends_on:
+      native:
+        condition: service_healthy
+        restart: true
+  native:
+    image: ghcr.io/thisnick/agent-wechat-native:v4.14.0@sha256:4ec023234d465c57333fa87164e03badbb278b5662b0bef876433b3b14b67b74
+    command: ["serve", "--listen", "127.0.0.1:6174", "--data-dir", "/var/lib/agent-wechat"]
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m
+    volumes:
+      - native-data:/var/lib/agent-wechat
+      - native-scratch:/var/cache/agent-wechat
+    stop_grace_period: 60s
+    restart: "on-failure:3"
+    healthcheck:
+      test: ["CMD", "wx", "--server", "http://127.0.0.1:6174", "--token-file", "/var/lib/agent-wechat/api-token", "status"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+volumes:
+  native-data:
+  native-scratch:
