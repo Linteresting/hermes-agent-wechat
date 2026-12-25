@@ -255,16 +255,24 @@ class TransportSecurityTests(unittest.IsolatedAsyncioTestCase):
         r = await self.transport.send(Outbound(chat_id="chat-hash", text="audio", payload=object()))
         self.assertFalse(r.success)
         self.assertTrue(r.permanent)
-        # Wrong chat refused
-        r = await self.transport.send(Outbound(chat_id="other-chat", text="hello"))
+        # Status/info banner without reply_to=turn.key is suppressed without consuming the turn
+        r = await self.transport.send(
+            Outbound(chat_id="chat-hash", text="ℹ compaction notice", reply_to=None)
+        )
         self.assertFalse(r.success)
         self.assertTrue(r.permanent)
-        # Active final reply accepted once
-        r = await self.transport.send(Outbound(chat_id="chat-hash", text="hello"))
+        # Wrong chat refused
+        r = await self.transport.send(Outbound(chat_id="other-chat", text="hello", reply_to="k1"))
+        self.assertFalse(r.success)
+        self.assertTrue(r.permanent)
+        # Active final reply (with reply_to == turn.key) accepted once
+        r = await self.transport.send(Outbound(chat_id="chat-hash", text="hello", reply_to="k1"))
         self.assertTrue(r.success)
         self.assertEqual(r.message_id, "k1")
         # Second send on same turn refused permanently
-        r = await self.transport.send(Outbound(chat_id="chat-hash", text="duplicate"))
+        r = await self.transport.send(
+            Outbound(chat_id="chat-hash", text="duplicate", reply_to="k1")
+        )
         self.assertFalse(r.success)
         self.assertTrue(r.permanent)
         self.transport.engine.reply.assert_awaited_once_with(turn, "hello")
@@ -273,7 +281,7 @@ class TransportSecurityTests(unittest.IsolatedAsyncioTestCase):
         turn = Turn("k2", "m2", "owner", "owner", "dm", "hi", 1.0)
         self.transport.engine.reply = AsyncMock(return_value=False)
         self.transport.pending = _Pending(turn=turn, chat="chat-hash")
-        r = await self.transport.send(Outbound(chat_id="chat-hash", text="hello"))
+        r = await self.transport.send(Outbound(chat_id="chat-hash", text="hello", reply_to="k2"))
         self.assertFalse(r.success)
         self.assertTrue(r.permanent)
         self.assertTrue(r.uncertain)

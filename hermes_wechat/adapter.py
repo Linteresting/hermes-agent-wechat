@@ -283,6 +283,14 @@ class WeChatTransport:
         pending = self.pending
         if pending is None:
             return await self._send_proactive(message)
+        # Final turn replies from Hermes carry reply_to == event.message_id (turn.key);
+        # status_callback / compaction / info banners carry reply_to=None and must not consume the turn.
+        if message.reply_to != pending.turn.key:
+            return Receipt(
+                success=False,
+                permanent=True,
+                error="Non-final status notice suppressed",
+            )
         if pending.chat != message.chat_id or pending.sent or self.submitting is not None:
             return Receipt(success=False, permanent=True, error="Active final reply required")
         pending.sent = True
