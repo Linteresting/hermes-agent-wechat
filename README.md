@@ -1,6 +1,25 @@
 # Hermes Agent WeChat
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.3.0 正式版。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
+> **English Summary** | [中文完整指南](#中文完整指南)
+>
+> A native [Hermes Agent](https://github.com/NousResearch/hermes-agent) platform plugin (`wechat-native`) that bridges allowlisted personal WeChat text and opt-in media through a local [Agent WeChat Native](https://github.com/thisnick/agent-wechat) loopback HTTP daemon. Zero third-party Python dependencies; zero upstream patches; text-only by default. Independently maintained and not affiliated with Tencent/WeChat.
+>
+> - **Requirements:** Linux (`>=1.0.8` Hermes Agent) and a separately running local Agent WeChat Native daemon on loopback HTTP (e.g. `http://127.0.0.1:6174`) with a **single-account scoped token** (`read` + `send`, plus `media` only if media is enabled).
+> - **Safety & Reliability:** Explicit owner-only DM allowlist; opt-in group allowlist triggered only by native `@` mentions or quotes of this bridge's own accepted replies; pre-send recall and membership rechecks; single-POST idempotent delivery ledger in `<HERMES_HOME>/plugin-data/wechat-native/state.db` (hashes and states only, never message bodies); credentials kept in Hermes `.env` via secret scope (`WECHAT_NATIVE_URL`, `WECHAT_NATIVE_ACCOUNT`, `WECHAT_NATIVE_OWNER`, `WECHAT_NATIVE_TOKEN`; optional `WECHAT_NATIVE_POLL_SECONDS`, `WECHAT_NATIVE_MAX_AGE_SECONDS`, `HERMES_WECHAT_OUTBOX`, `WECHAT_NATIVE_ALLOWED_USERS`).
+> - **Quick Start (Native Plugin):**
+>   ```bash
+>   hermes plugins install https://github.com/Linteresting/hermes-agent-wechat#hermes_wechat
+>   hermes plugins enable wechat-native
+>   hermes gateway setup           # choose "Agent WeChat Native"
+>   hermes wechat-native doctor    # read-only preflight check
+>   hermes gateway run
+>   ```
+>   Once listed in the official Hermes Plugin Catalog, install with `hermes plugins install wechat-native`. Use `hermes wechat-native lookup`, `groups`, and `status` to manage allowlists and inspect the ledger.
+> - **Known Limitations:** Linux only; single WeChat account, single active consumer instance, serial turn processing; no video messages, proactive/cron notifications, voice/video calls, or automatic WeChat login.
+
+## 中文完整指南
+
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.3.1 正式版。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|

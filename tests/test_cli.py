@@ -188,3 +188,37 @@ class GroupOptions(unittest.TestCase):
         for args in [["group"], ["group="], ["=a"], ["one=x", "one=y"]]:
             with self.assertRaises(BridgeError):
                 parse_groups(args)
+
+
+class ManifestAndCatalogTests(unittest.TestCase):
+    def test_manifest_and_catalog_metadata_aligned(self):
+        root = Path(__file__).resolve().parents[1]
+        manifest = yaml.safe_load((root / "hermes_wechat" / "plugin.yaml").read_text("utf-8"))
+        catalog = yaml.safe_load((root / "catalog" / "wechat-native.yaml").read_text("utf-8"))
+        req_env = [item["name"] for item in manifest["requires_env"]]
+        opt_env = [item["name"] for item in manifest["optional_env"]]
+        self.assertEqual(
+            req_env,
+            [ENV_URL, ENV_ACCOUNT, ENV_OWNER, ENV_TOKEN],
+        )
+        self.assertEqual(
+            opt_env,
+            [
+                "WECHAT_NATIVE_POLL_SECONDS",
+                "WECHAT_NATIVE_MAX_AGE_SECONDS",
+                "HERMES_WECHAT_OUTBOX",
+                "WECHAT_NATIVE_ALLOWED_USERS",
+            ],
+        )
+        self.assertEqual(catalog["name"], manifest["name"])
+        self.assertEqual(catalog["version"], manifest["version"])
+        self.assertEqual(catalog["requires_hermes"], manifest["requires_hermes"])
+        self.assertEqual(catalog["platforms"], manifest["platforms"])
+        self.assertEqual(catalog["capabilities"]["requires_env"], req_env)
+        self.assertIn("HERMES_WECHAT_OUTBOX", catalog["description"])
+        self.assertIn("WECHAT_NATIVE_ALLOWED_USERS", catalog["description"])
+        known_issues = catalog.get("known_issues")
+        self.assertIsInstance(known_issues, list)
+        self.assertTrue(
+            known_issues and all(isinstance(x, str) and x.strip() for x in known_issues)
+        )

@@ -12,13 +12,16 @@ description: >-
   Agent WeChat Native is an unofficial third-party WeChat client you run
   separately. Stores cursor, hashed message/room identifiers, and delivery
   states (never message bodies) in <HERMES_HOME>/plugin-data/wechat-native/state.db,
-  and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox.
-  Opt-in media features use your configured Hermes vision, STT, and TTS backends.
+  and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox
+  (overrideable via optional HERMES_WECHAT_OUTBOX). Also honors optional
+  WECHAT_NATIVE_ALLOWED_USERS for Hermes gateway allowlist integration alongside
+  the plugin's owner DM and group allowlists. Opt-in media features use your
+  configured Hermes vision, STT, and TTS backends.
 maintainer: Linteresting
 tier: community
 category: platform
 requires_hermes: ">=1.0.8"
-version: "0.3.0"
+version: "0.3.1"
 docs_url: https://github.com/Linteresting/hermes-agent-wechat#readme
 platforms:
   - linux
@@ -31,3 +34,7 @@ capabilities:
     - WECHAT_NATIVE_ACCOUNT
     - WECHAT_NATIVE_OWNER
     - WECHAT_NATIVE_TOKEN
+known_issues:
+  - "Linux only; supports one WeChat account, one active consumer instance, and serial turn processing."
+  - "Requires a separate local Agent WeChat Native daemon on loopback HTTP (no built-in auto-login or daemon management)."
+  - "Video messages, proactive/cron notifications, and voice/video calls are not supported yet."

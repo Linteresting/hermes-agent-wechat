@@ -1,7 +1,7 @@
 name: wechat-native
 label: Agent WeChat Native
 kind: platform
-version: 0.3.0
+version: 0.3.1
 author: Linteresting
 license: MIT
 homepage: https://github.com/Linteresting/hermes-agent-wechat
@@ -36,4 +36,12 @@ optional_env:
   - name: WECHAT_NATIVE_MAX_AGE_SECONDS
     description: "Maximum inbound message age in seconds (1-3600, default 300)"
     prompt: "Max message age seconds"
+    password: false
+  - name: HERMES_WECHAT_OUTBOX
+    description: "Override directory for operator-curated outbound media files (default: <HERMES_HOME>/plugin-data/wechat-native/outbox)"
+    prompt: "Outbound media directory"
+    password: false
+  - name: WECHAT_NATIVE_ALLOWED_USERS
+    description: "Optional comma-separated Hermes gateway allowlist IDs (plugin also enforces owner DM and configured group allowlists)"
+    prompt: "Gateway allowed user IDs"
     password: false
