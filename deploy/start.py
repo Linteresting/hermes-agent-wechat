@@ -158,6 +158,8 @@ def _platform_extra(cfg):
         "account": cfg.account,
         "owner": cfg.owner,
         "groups": cfg.groups,
+        "allow_from": [cfg.owner],
+        "group_allow_from": sorted({u for members in cfg.groups.values() for u in members}),
         "poll_seconds": cfg.poll_seconds,
         "max_age_seconds": cfg.max_age_seconds,
         "media": {
@@ -165,8 +167,14 @@ def _platform_extra(cfg):
             "send": list(cfg.media.send),
             "groups": cfg.media.groups,
             "tts": cfg.media.tts,
+            "auto_voice_reply": cfg.media.auto_voice_reply,
             "max_bytes": cfg.media.max_bytes,
             "library": cfg.media.library,
+        },
+        "proactive": {
+            "enabled": cfg.proactive.enabled,
+            "max_per_hour": cfg.proactive.max_per_hour,
+            "max_per_day": cfg.proactive.max_per_day,
         },
     }
 

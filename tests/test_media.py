@@ -5,14 +5,18 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-from test_engine import Fixture, event
+import sdk_shim
 
-from hermes_wechat.config import KINDS, BridgeError, MediaOptions, Settings
-from hermes_wechat.engine import Engine
-from hermes_wechat.ledger import digest, summary
-from hermes_wechat.media import (
+sdk_shim.install()
+
+from test_engine import Fixture, event  # noqa: E402
+
+from hermes_wechat.config import KINDS, BridgeError, MediaOptions, Settings  # noqa: E402
+from hermes_wechat.engine import Engine  # noqa: E402
+from hermes_wechat.ledger import digest, summary  # noqa: E402
+from hermes_wechat.media import (  # noqa: E402
     Attachment,
     download,
     incoming_kind,
@@ -25,7 +29,7 @@ from hermes_wechat.media import (
     select_asset,
     synthesize,
 )
-from hermes_wechat.native import Native
+from hermes_wechat.native import Native  # noqa: E402
 
 
 def asset(**changes):
@@ -129,13 +133,22 @@ class MediaTests(unittest.TestCase):
         turn = NS(text="用语音回复我", kind="dm", media_kind=None)
         opts = MediaOptions(send=KINDS, tts=True)
         self.assertEqual(requested_format(turn, opts), "voice")
+        turn.text = "Reply with voice: hello"
+        self.assertEqual(requested_format(turn, opts), "voice")
         turn.kind = "group"
         self.assertIsNone(requested_format(turn, opts))
         turn.kind = "dm"
         turn.text = "用文件回复问题"
         self.assertEqual(requested_format(turn, opts), "file")
+        turn.text = "Reply as file: report"
+        self.assertEqual(requested_format(turn, opts), "file")
         turn.media_kind = "file"
         self.assertIsNone(requested_format(turn, opts))
+        # Opt-in auto_voice_reply replies with voice when inbound is voice
+        turn.media_kind = "voice"
+        self.assertIsNone(requested_format(turn, opts))
+        auto_opts = MediaOptions(send=KINDS, tts=True, auto_voice_reply=True)
+        self.assertEqual(requested_format(turn, auto_opts), "voice")
 
     def test_foreign_asset_and_size_refused(self):
         for rows in [
@@ -274,11 +287,7 @@ class MediaTests(unittest.TestCase):
         ]:
             self.assertEqual(receipt(**changes), "unknown")
 
-    def test_synthesize_discovers_tool_and_accepts_default_umask_output(self):
-        import json
-        import sys
-        import types
-
+    def test_synthesize_uses_sdk_media_service(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             root.chmod(0o700)
@@ -290,35 +299,21 @@ class MediaTests(unittest.TestCase):
                 media=MediaOptions(send=("voice",), tts=True),
                 token_value="synthetic",
             )
-            discovered = []
+            out = root / "answer.mp3"
+            out.write_bytes(b"ID3fake-mp3")
+            out.chmod(0o644)
 
-            class FakeRegistry:
+            class FakeMedia:
                 def __init__(self):
-                    self.loaded = False
+                    self.called_with = None
 
-                def get_entry(self, name):
-                    return object() if self.loaded else None
+                def synthesize(self, text):
+                    self.called_with = text
+                    return NS(paths=(str(out),), provider="edge", voice_compatible=True)
 
-                def dispatch(self, name, args):
-                    self.assert_name = name
-                    out = Path(args["output_path"])
-                    out.write_bytes(b"ID3fake-mp3")
-                    out.chmod(0o644)
-                    return json.dumps({"success": True, "file_paths": [str(out)]})
-
-            fake_reg = FakeRegistry()
-
-            def fake_discover():
-                discovered.append(True)
-                fake_reg.loaded = True
-
-            tools_pkg = types.ModuleType("tools")
-            reg_mod = types.ModuleType("tools.registry")
-            reg_mod.registry = fake_reg
-            reg_mod.discover_builtin_tools = fake_discover
-            with patch.dict(sys.modules, {"tools": tools_pkg, "tools.registry": reg_mod}):
-                item = synthesize(cfg, "你好，圣诞快乐")
-            self.assertEqual(discovered, [True])
+            media_service = FakeMedia()
+            item = synthesize(cfg, "你好，圣诞快乐", media_service=media_service)
+            self.assertEqual(media_service.called_with, "你好，圣诞快乐")
             self.assertEqual(item.kind, "voice")
             self.assertEqual(item.name, "answer.mp3")
             self.assertEqual(item.data, b"ID3fake-mp3")

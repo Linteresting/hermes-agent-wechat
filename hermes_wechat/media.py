@@ -2,11 +2,9 @@
 
 import hashlib
 import io
-import json
 import os
 import re
 import stat
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -187,8 +185,11 @@ def download(api, turn):
     return Attachment(kind, "attachment.bin", data)
 
 
-def read_file(root, name, limit, *, require_private_mode=True):
-    private_dir(root)
+def read_file(root, name, limit, *, require_private_mode=True, require_private_dir=True):
+    if require_private_dir:
+        private_dir(root)
+    else:
+        check(root.is_absolute() and root.resolve() == root, "expected an absolute directory")
     check(
         type(name) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", name),
         "invalid filename",
@@ -216,15 +217,26 @@ def read_file(root, name, limit, *, require_private_mode=True):
 def requested_format(turn, options):
     if turn.kind == "group" and not options.groups:
         return None
+    if turn.media_kind == "voice":
+        if options.auto_voice_reply and options.tts and "voice" in options.send:
+            return "voice"
+        return None
     if turn.media_kind:
         return None
     text = turn.text.strip()
     # Only reached after Native mention / own-quote and membership validation.
     if turn.kind == "group":
         text = re.sub(r"^@[^\n\u2005]{1,96}\u2005\s*", "", text, count=1)
-    if options.tts and "voice" in options.send and text.startswith("用语音回复"):
+    lower = text.lower()
+    if (
+        options.tts
+        and "voice" in options.send
+        and (text.startswith("用语音回复") or lower.startswith("reply with voice"))
+    ):
         return "voice"
-    if "file" in options.send and text.startswith("用文件回复"):
+    if "file" in options.send and (
+        text.startswith("用文件回复") or lower.startswith("reply as file")
+    ):
         return "file"
     return None
 
@@ -241,7 +253,10 @@ def library_item(cfg, kind, alias):
     check(item and item["kind"] == kind and kind in cfg.media.send, "media alias unavailable")
     if "saved" in item:
         return {"kind": "saved", "stickerId": item["saved"]}
-    root = Path(os.environ.get("HERMES_WECHAT_OUTBOX", cfg.directory / "outbox"))
+    if cfg.outbox is not None:
+        root = cfg.outbox
+    else:
+        root = Path(os.environ.get("HERMES_WECHAT_OUTBOX", cfg.directory / "outbox"))
     return Attachment(kind, item["file"], read_file(root, item["file"], cfg.media.max_bytes))
 
 
@@ -250,35 +265,27 @@ def check_library(cfg):
         library_item(cfg, entry["kind"], alias)
 
 
-def synthesize(cfg, text):
-    from tools.registry import discover_builtin_tools, registry
-
+def synthesize(cfg, text, *, media_service):
     check(cfg.media.tts and len(text) <= 500, "TTS disabled or response too long")
-    if registry.get_entry("text_to_speech") is None:
-        discover_builtin_tools()
-    with tempfile.TemporaryDirectory(dir=cfg.directory) as tmp:
-        root = Path(tmp)
-        dispatched = registry.dispatch(
-            "text_to_speech", {"text": text, "output_path": str(root / "answer.mp3")}
-        )
-        raw = json.loads(dispatched) if isinstance(dispatched, str) else dispatched
-        check(type(raw) is dict, "invalid TTS response")
-        paths = raw.get("file_paths") or [raw.get("file_path")]
-        check(
-            raw.get("success") is True
-            and type(paths) is list
-            and len(paths) == 1
-            and type(paths[0]) is str
-            and Path(paths[0]).parent == root,
-            "TTS did not return one private audio file",
-        )
-        path = Path(paths[0])
-        # The parent temp directory is 0700; TTS backends may write output under default umask 022.
-        return Attachment(
-            "voice",
-            path.name,
-            read_file(root, path.name, cfg.media.max_bytes, require_private_mode=False),
-        )
+    check(media_service is not None, "TTS service unavailable")
+    try:
+        audio = media_service.synthesize(text)
+    except Exception as exc:  # noqa: BLE001 - SDK backends raise provider/runtime errors
+        raise BridgeError("TTS synthesis failed") from exc
+    paths = getattr(audio, "paths", None)
+    check(
+        isinstance(paths, (tuple, list)) and len(paths) == 1 and type(paths[0]) is str,
+        "TTS did not return one audio file",
+    )
+    path = Path(paths[0]).resolve()
+    data = read_file(
+        path.parent,
+        path.name,
+        cfg.media.max_bytes,
+        require_private_mode=False,
+        require_private_dir=False,
+    )
+    return Attachment("voice", path.name, data)
 
 
 def prepare_source(api, turn, kind, attachment):

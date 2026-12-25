@@ -27,7 +27,7 @@ jobs:
           python -m venv "$RUNNER_TEMP/trial"
           "$RUNNER_TEMP/trial/bin/python" -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
-          trial/bin/python -c "import hermes_wechat; assert hermes_wechat.PLATFORM == 'wechat_native'"
+          PYTHONPATH="$GITHUB_WORKSPACE/tests" trial/bin/python -c "import sdk_shim; sdk_shim.install(); import hermes_wechat; assert hermes_wechat.PLATFORM == 'wechat_native' and hermes_wechat.plugin.platforms[0].name == 'wechat_native'"
           "$RUNNER_TEMP/trial/bin/python" -m pip install PyYAML
           trial/bin/python -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
   compose:
@@ -50,6 +50,8 @@ jobs:
         run: |
           docker compose build gateway
           docker compose -f compose.yaml run --rm --no-deps --entrypoint python gateway -c 'import os, sqlite3; assert os.getuid() != 0 and sqlite3.sqlite_version == "3.53.4"; assert len(os.listdir("/app/hermes_wechat")) == 9'
+          docker compose -f compose.yaml run --rm --no-deps -e HERMES_HOME=/tmp/validate-home --entrypoint /opt/hermes/.venv/bin/hermes gateway plugins validate /app/hermes_wechat --require-sdk
+          docker compose -f compose.yaml run --rm --no-deps -e HERMES_HOME=/tmp/validate-home --entrypoint /opt/hermes/.venv/bin/hermes gateway plugins manifest /app/hermes_wechat --check
 
   package:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted

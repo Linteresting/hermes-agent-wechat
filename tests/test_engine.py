@@ -4,10 +4,20 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from hermes_wechat.config import BridgeError, Settings, endpoint
-from hermes_wechat.engine import Engine
-from hermes_wechat.ledger import summary
-from hermes_wechat.native import Native, cursor
+import sdk_shim
+
+sdk_shim.install()
+
+from hermes_wechat.config import (  # noqa: E402
+    BridgeError,
+    FatalNativeError,
+    Settings,
+    TransientNativeError,
+    endpoint,
+)
+from hermes_wechat.engine import Engine  # noqa: E402
+from hermes_wechat.ledger import summary  # noqa: E402
+from hermes_wechat.native import Native, cursor  # noqa: E402
 
 
 def event(mid="m1", pos="1", chat="owner"):
@@ -316,6 +326,67 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
 
         await self.engine.process(twice)
         self.assertEqual(len(self.api.sent), 1)
+
+    async def test_transient_poll_error_retries_and_recovers_while_fatal_halts(self):
+        statuses = []
+
+        async def on_status(status, reason):
+            statuses.append((status, reason))
+
+        calls = {"n": 0}
+        orig_page = self.api.page
+
+        def flaky_page(after=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                raise TransientNativeError("Native connection failure")
+            self.engine.stopping = True
+            return orig_page(after)
+
+        self.api.page = flaky_page
+        self.engine._sleep_interruptible = lambda s: asyncio.sleep(0)
+        await self.engine.run(lambda t: asyncio.sleep(0), on_status=on_status)
+        self.assertEqual([s for s, _ in statuses], ["retrying", "connected"])
+
+        self.engine.stopping = False
+
+        def expired_page(after=None):
+            raise FatalNativeError("Native cursor expired (HTTP 410)")
+
+        self.api.page = expired_page
+        with self.assertRaises(FatalNativeError):
+            await self.engine.run(lambda t: asyncio.sleep(0), on_status=on_status)
+
+    async def test_dm_link_card_and_quoted_message_extracted(self):
+        self.api.events = [event(mid="m_card", pos="1")]
+        self.api.message_data = dict(
+            id="m_card",
+            accountId="test",
+            senderId="owner",
+            threadId="owner",
+            direction="incoming",
+            type=49,
+            appMessageType=5,
+            link={"title": "Weekly", "description": "Notes", "url": "https://example.org/w"},
+            quote={
+                "body": "Previous note",
+                "senderId": "robot",
+                "direction": "outgoing",
+                "serverId": "77",
+            },
+        )
+        seen = []
+
+        async def dispatch(turn):
+            seen.append(turn)
+
+        await self.engine.process(dispatch)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].link_card)
+        self.assertIn("https://example.org/w", seen[0].text)
+        self.assertEqual(seen[0].quote_text, "Previous note")
+        self.assertTrue(seen[0].quote_is_own)
+        self.assertEqual(seen[0].quote_server_id, "77")
 
 
 class ValidationTests(unittest.TestCase):

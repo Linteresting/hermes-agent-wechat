@@ -14,14 +14,15 @@ description: >-
   states (never message bodies) in <HERMES_HOME>/plugin-data/wechat-native/state.db,
   and optionally reads operator-curated media from <HERMES_HOME>/plugin-data/wechat-native/outbox
   (overrideable via optional HERMES_WECHAT_OUTBOX). Also honors optional
-  WECHAT_NATIVE_ALLOWED_USERS for Hermes gateway allowlist integration alongside
-  the plugin's owner DM and group allowlists. Opt-in media features use your
-  configured Hermes vision, STT, and TTS backends.
+  WECHAT_NATIVE_ALLOWED_USERS for Hermes gateway allowlist integration and
+  optional WECHAT_NATIVE_HOME_CHANNEL for opt-in owner-only proactive/cron
+  delivery (disabled by default, rate-limited and audited in state.db).
+  Opt-in media features use your configured Hermes vision, STT, and TTS backends.
 maintainer: Linteresting
 tier: community
 category: platform
-requires_hermes: ">=1.0.8"
-version: "0.3.1"
+requires_hermes: ">=1.1.0"
+version: "0.4.0"
 docs_url: https://github.com/Linteresting/hermes-agent-wechat#readme
 platforms:
   - linux
@@ -37,4 +38,4 @@ capabilities:
 known_issues:
   - "Linux only; supports one WeChat account, one active consumer instance, and serial turn processing."
   - "Requires a separate local Agent WeChat Native daemon on loopback HTTP (no built-in auto-login or daemon management)."
-  - "Video messages, proactive/cron notifications, and voice/video calls are not supported yet."
+  - "Video messages and voice/video calls are not supported yet; proactive/cron delivery is opt-in and restricted to the owner DM only."

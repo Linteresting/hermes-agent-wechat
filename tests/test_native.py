@@ -2,8 +2,12 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-from hermes_wechat.config import BridgeError
-from hermes_wechat.native import Native
+import sdk_shim
+
+sdk_shim.install()
+
+from hermes_wechat.config import BridgeError  # noqa: E402
+from hermes_wechat.native import Native  # noqa: E402
 
 
 class DirectoryChecks(unittest.TestCase):

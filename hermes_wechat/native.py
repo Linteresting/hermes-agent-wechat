@@ -7,7 +7,15 @@ import re
 import secrets
 from urllib.parse import quote, urlencode
 
-from .config import BridgeError, check, endpoint, identifier, unique
+from .config import (
+    BridgeError,
+    FatalNativeError,
+    TransientNativeError,
+    check,
+    endpoint,
+    identifier,
+    unique,
+)
 
 
 def segment(value):
@@ -60,7 +68,11 @@ class Native:
             if missing and r.status == 404:
                 return None
             if r.status == 410:
-                raise BridgeError("Native cursor expired; inspect backlog before rebasing")
+                raise FatalNativeError(
+                    "Native cursor expired (HTTP 410); run `hermes wechat-native rebase` after inspecting backlog"
+                )
+            if r.status in (502, 503, 504) and payload is None:
+                raise TransientNativeError(f"Native temporarily unavailable (HTTP {r.status})")
             expected = 201 if upload else (202 if payload else 200)
             check(r.status == expected, f"Native HTTP {r.status}")
             if limit is not None:
@@ -78,8 +90,11 @@ class Native:
             result = json.loads(data, object_pairs_hook=unique)
             check(type(result) is dict, "invalid Native object")
             return result
-        except (OSError, http.client.HTTPException, ValueError, RecursionError):
-            raise BridgeError("Native connection or JSON failure") from None
+        except (OSError, http.client.HTTPException):
+            err_cls = TransientNativeError if payload is None else BridgeError
+            raise err_cls("Native connection failure") from None
+        except (ValueError, RecursionError):
+            raise BridgeError("Native JSON failure") from None
         finally:
             conn.close()
 

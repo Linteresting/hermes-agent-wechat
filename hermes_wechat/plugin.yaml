@@ -1,11 +1,11 @@
 name: wechat-native
 label: Agent WeChat Native
 kind: platform
-version: 0.3.1
+version: 0.4.0
 author: Linteresting
 license: MIT
 homepage: https://github.com/Linteresting/hermes-agent-wechat
-requires_hermes: ">=1.0.8"
+requires_hermes: ">=1.1.0"
 platforms:
   - linux
 description: >-
@@ -44,4 +44,8 @@ optional_env:
   - name: WECHAT_NATIVE_ALLOWED_USERS
     description: "Optional comma-separated Hermes gateway allowlist IDs (plugin also enforces owner DM and configured group allowlists)"
     prompt: "Gateway allowed user IDs"
+    password: false
+  - name: WECHAT_NATIVE_HOME_CHANNEL
+    description: "Optional home target for opt-in owner-only proactive/cron delivery (set to 'owner')"
+    prompt: "Proactive home target"
     password: false
