@@ -122,6 +122,18 @@ class SdkCommandsTests(unittest.TestCase):
         self.assertEqual(json.loads(res.text), {"status": "initializing"})
 
     def test_clear_groups_offline_is_explicit_and_locked(self):
+        # Simulate Hermes save_config(merge_existing=True) where setting a dict merges into old keys
+        # unless the key is first cleared with None.
+        orig_set = self.services.settings.set
+
+        def merging_set(key, value):
+            cur = self.services.settings._values.get(key)
+            if isinstance(cur, dict) and isinstance(value, dict):
+                self.services.settings._values[key] = {**cur, **value}
+            else:
+                orig_set(key, value)
+
+        self.services.settings.set = merging_set
         self.services.secrets.delete(ENV_TOKEN)
         dry = cmd_groups(self.ctx, {"clear": True, "apply": False})
         self.assertEqual(dry.status, 0)

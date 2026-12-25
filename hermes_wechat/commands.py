@@ -484,6 +484,8 @@ def cmd_groups(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
         ]
         if apply_changes:
             with edit_lock(candidate.directory):
+                # Hermes settings.set deep-merges mappings; reset first so removed rooms never linger.
+                services.settings.set("groups", None)
                 services.settings.set("groups", new_groups)
             lines.append(
                 "Saved to plugin settings (plugins.entries.wechat-native.settings.groups). "
