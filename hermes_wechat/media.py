@@ -217,15 +217,26 @@ def read_file(root, name, limit, *, require_private_mode=True, require_private_d
 def requested_format(turn, options):
     if turn.kind == "group" and not options.groups:
         return None
+    if turn.media_kind == "voice":
+        if options.auto_voice_reply and options.tts and "voice" in options.send:
+            return "voice"
+        return None
     if turn.media_kind:
         return None
     text = turn.text.strip()
     # Only reached after Native mention / own-quote and membership validation.
     if turn.kind == "group":
         text = re.sub(r"^@[^\n\u2005]{1,96}\u2005\s*", "", text, count=1)
-    if options.tts and "voice" in options.send and text.startswith("用语音回复"):
+    lower = text.lower()
+    if (
+        options.tts
+        and "voice" in options.send
+        and (text.startswith("用语音回复") or lower.startswith("reply with voice"))
+    ):
         return "voice"
-    if "file" in options.send and text.startswith("用文件回复"):
+    if "file" in options.send and (
+        text.startswith("用文件回复") or lower.startswith("reply as file")
+    ):
         return "file"
     return None
 

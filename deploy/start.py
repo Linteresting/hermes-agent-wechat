@@ -167,8 +167,14 @@ def _platform_extra(cfg):
             "send": list(cfg.media.send),
             "groups": cfg.media.groups,
             "tts": cfg.media.tts,
+            "auto_voice_reply": cfg.media.auto_voice_reply,
             "max_bytes": cfg.media.max_bytes,
             "library": cfg.media.library,
+        },
+        "proactive": {
+            "enabled": cfg.proactive.enabled,
+            "max_per_hour": cfg.proactive.max_per_hour,
+            "max_per_day": cfg.proactive.max_per_day,
         },
     }
 

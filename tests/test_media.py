@@ -133,13 +133,22 @@ class MediaTests(unittest.TestCase):
         turn = NS(text="用语音回复我", kind="dm", media_kind=None)
         opts = MediaOptions(send=KINDS, tts=True)
         self.assertEqual(requested_format(turn, opts), "voice")
+        turn.text = "Reply with voice: hello"
+        self.assertEqual(requested_format(turn, opts), "voice")
         turn.kind = "group"
         self.assertIsNone(requested_format(turn, opts))
         turn.kind = "dm"
         turn.text = "用文件回复问题"
         self.assertEqual(requested_format(turn, opts), "file")
+        turn.text = "Reply as file: report"
+        self.assertEqual(requested_format(turn, opts), "file")
         turn.media_kind = "file"
         self.assertIsNone(requested_format(turn, opts))
+        # Opt-in auto_voice_reply replies with voice when inbound is voice
+        turn.media_kind = "voice"
+        self.assertIsNone(requested_format(turn, opts))
+        auto_opts = MediaOptions(send=KINDS, tts=True, auto_voice_reply=True)
+        self.assertEqual(requested_format(turn, auto_opts), "voice")
 
     def test_foreign_asset_and_size_refused(self):
         for rows in [

@@ -5,7 +5,7 @@
 > A native [Hermes Agent](https://github.com/NousResearch/hermes-agent) platform plugin (`wechat-native`) that bridges allowlisted personal WeChat text and opt-in media through a local [Agent WeChat Native](https://github.com/thisnick/agent-wechat) loopback HTTP daemon. Zero third-party Python dependencies; zero upstream patches; text-only by default. Independently maintained and not affiliated with Tencent/WeChat.
 >
 > - **Requirements:** Linux (`>=1.1.0` Hermes Agent with `hermes_sdk`) and a separately running local Agent WeChat Native daemon on loopback HTTP (e.g. `http://127.0.0.1:6174`) with a **single-account scoped token** (`read` + `send`, plus `media` only if media is enabled).
-> - **Safety & Reliability:** Explicit owner-only DM allowlist; opt-in group allowlist triggered only by native `@` mentions or quotes of this bridge's own accepted replies; pre-send recall and membership rechecks; single-POST idempotent delivery ledger in `<HERMES_HOME>/plugin-data/wechat-native/state.db` (hashes and states only, never message bodies); credentials kept in Hermes `.env` via secret scope (`WECHAT_NATIVE_URL`, `WECHAT_NATIVE_ACCOUNT`, `WECHAT_NATIVE_OWNER`, `WECHAT_NATIVE_TOKEN`; optional `WECHAT_NATIVE_POLL_SECONDS`, `WECHAT_NATIVE_MAX_AGE_SECONDS`, `HERMES_WECHAT_OUTBOX`, `WECHAT_NATIVE_ALLOWED_USERS`).
+> - **Safety & Reliability:** Explicit owner-only DM allowlist; opt-in group allowlist triggered only by native `@` mentions or quotes of this bridge's own accepted replies; pre-send recall and membership rechecks; single-POST idempotent delivery ledger in `<HERMES_HOME>/plugin-data/wechat-native/state.db` (hashes and states only, never message bodies); opt-in owner-only proactive/cron delivery with SQLite rate limits and audit ledger; quoted-context & link/article card parsing; transient read-path auto-reconnect; credentials kept in Hermes `.env` via secret scope (`WECHAT_NATIVE_URL`, `WECHAT_NATIVE_ACCOUNT`, `WECHAT_NATIVE_OWNER`, `WECHAT_NATIVE_TOKEN`; optional `WECHAT_NATIVE_POLL_SECONDS`, `WECHAT_NATIVE_MAX_AGE_SECONDS`, `HERMES_WECHAT_OUTBOX`, `WECHAT_NATIVE_ALLOWED_USERS`, `WECHAT_NATIVE_HOME_CHANNEL`).
 > - **Quick Start (Native Plugin):**
 >   ```bash
 >   hermes plugins install https://github.com/Linteresting/hermes-agent-wechat#hermes_wechat
@@ -14,8 +14,8 @@
 >   hermes wechat-native doctor    # read-only preflight check
 >   hermes gateway run
 >   ```
->   Once listed in the official Hermes Plugin Catalog, install with `hermes plugins install wechat-native`. Use `hermes wechat-native lookup`, `groups`, and `status` to manage allowlists and inspect the ledger.
-> - **Known Limitations:** Linux only; single WeChat account, single active consumer instance, serial turn processing; no video messages, proactive/cron notifications, voice/video calls, or automatic WeChat login.
+>   Once listed in the official Hermes Plugin Catalog, install with `hermes plugins install wechat-native`. Use `hermes wechat-native lookup`, `groups`, `proactive`, `status`, `ledger`, and `rebase` to manage allowlists, opt-in owner cron delivery, and ledger recovery.
+> - **Known Limitations:** Linux only; single WeChat account, single active consumer instance, serial turn processing; no video messages, voice/video calls, or automatic WeChat login (proactive/cron delivery is opt-in and restricted to the owner DM).
 
 ## 中文完整指南
 

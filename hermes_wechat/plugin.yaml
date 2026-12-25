@@ -45,3 +45,7 @@ optional_env:
     description: "Optional comma-separated Hermes gateway allowlist IDs (plugin also enforces owner DM and configured group allowlists)"
     prompt: "Gateway allowed user IDs"
     password: false
+  - name: WECHAT_NATIVE_HOME_CHANNEL
+    description: "Optional home target for opt-in owner-only proactive/cron delivery (set to 'owner')"
+    prompt: "Proactive home target"
+    password: false

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import fcntl
 import json
 import os
@@ -11,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from hermes_sdk import CliContext, CliResult, Services
-from hermes_sdk.platform import PlatformSettings
+from hermes_sdk.platform import Outbound, PlatformSettings, Receipt
 
 from .config import (
     DEFAULT_URL,
@@ -22,6 +23,7 @@ from .config import (
     ENV_TOKEN,
     ENV_URL,
     BridgeError,
+    ProactiveOptions,
     Settings,
     check,
     endpoint,
@@ -32,7 +34,8 @@ from .config import (
     private_dir,
     unique,
 )
-from .ledger import summary
+from .engine import is_owner_target, send_proactive_owner
+from .ledger import inspect_ledger, rebase_cursor, summary
 from .media import check_library
 from .native import Native
 
@@ -45,6 +48,16 @@ def _secret(services: Services, name: str, default: str = "") -> str:
 def check_requirements() -> bool:
     """Passive dependency probe: stdlib-only runtime."""
     return True
+
+
+def parse_target(ref: str) -> tuple[str, str | None] | None:
+    """Only accept the explicit ``owner`` alias for proactive/cron target routing."""
+    if type(ref) is not str:
+        return None
+    normalized = ref.strip().lower()
+    if normalized == "owner":
+        return ("owner", None)
+    return None
 
 
 def seed_platform(services: Services) -> dict[str, object]:
@@ -108,6 +121,55 @@ def validate_platform(services: Services, platform_settings: PlatformSettings) -
         return True
     except BridgeError:
         return False
+
+
+async def standalone_send(
+    services: Services, message: Outbound, platform_settings: PlatformSettings
+) -> Receipt:
+    """Opt-in standalone proactive owner delivery (e.g. from a separate cron worker process)."""
+    if message.interim:
+        return Receipt(success=False, permanent=True, error="Interim messages disabled")
+    if message.payload is not None:
+        return Receipt(success=False, permanent=True, error="Unsupported outbound payload")
+    try:
+        cfg = Settings.from_sdk(services, platform_settings)
+    except BridgeError as exc:
+        return Receipt(success=False, permanent=True, error=str(exc))
+    if not cfg.proactive.enabled:
+        return Receipt(
+            success=False,
+            permanent=True,
+            error="Proactive owner delivery is disabled; enable via `hermes wechat-native proactive --enable --apply`",
+        )
+    api = Native(cfg)
+    try:
+        own = await asyncio.to_thread(api.identity)
+    except BridgeError as exc:
+        return Receipt(success=False, permanent=True, error=str(exc))
+    if not is_owner_target(message.chat_id, cfg, own):
+        return Receipt(
+            success=False,
+            permanent=True,
+            error="Proactive delivery is restricted to the authorized owner DM",
+        )
+    meta = message.metadata or {}
+    source = "cron" if "job_id" in meta else (message.origin or "standalone")
+    idem = meta.get("idempotency_key") or meta.get("run_id")
+    ok, send_key, reason, uncertain = await send_proactive_owner(
+        cfg,
+        message.text,
+        api=api,
+        source=str(source),
+        key=str(idem) if idem else None,
+    )
+    if ok:
+        return Receipt(success=True, message_id=send_key)
+    return Receipt(
+        success=False,
+        permanent=True,
+        uncertain=uncertain,
+        error=reason or "Proactive send refused",
+    )
 
 
 @contextmanager
@@ -328,6 +390,17 @@ def cmd_status(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
     return _run_guarded(_run)
 
 
+def cmd_ledger(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
+    del values
+
+    def _run() -> CliResult:
+        target = ensure_private_dir(ctx.services.data_dir)
+        private_dir(target)
+        return CliResult(json.dumps(inspect_ledger(target / "state.db"), indent=2), status=0)
+
+    return _run_guarded(_run)
+
+
 def cmd_doctor(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
     del values
 
@@ -352,9 +425,10 @@ def cmd_doctor(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
         if "cursor" in info:
             check(newest >= info["cursor"], "Native cursor moved backwards")
             api.page(info["cursor"])
+        pro = "enabled" if cfg.proactive.enabled else "disabled"
         return CliResult(
             f"Native online, scoped token, owner verified, {len(cfg.groups)} group(s) verified, "
-            f"newest cursor {newest}. No send attempted.",
+            f"proactive owner delivery {pro}, newest cursor {newest}. No send attempted.",
             status=0,
         )
 
@@ -391,6 +465,82 @@ def cmd_groups(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
             )
         else:
             lines.append("Dry run. Use --apply to write.")
+        return CliResult("\n".join(lines), status=0)
+
+    return _run_guarded(_run)
+
+
+def cmd_proactive(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
+    def _run() -> CliResult:
+        services = ctx.services
+        ps = _platform_settings(services)
+        enable = bool(values.get("enable"))
+        disable = bool(values.get("disable"))
+        check(not (enable and disable), "use either --enable or --disable, not both")
+        current = Settings.from_sdk(services, ps).proactive
+        enabled = True if enable else (False if disable else current.enabled)
+        max_hour = values.get("max_per_hour")
+        max_day = values.get("max_per_day")
+        raw = {
+            "enabled": enabled,
+            "max_per_hour": current.max_per_hour if max_hour is None else max_hour,
+            "max_per_day": current.max_per_day if max_day is None else max_day,
+        }
+        parsed = ProactiveOptions.parse(raw)
+        candidate = Settings.from_sdk(services, ps, proactive_override=raw)
+        lines = [
+            f"Proactive owner-only delivery: enabled={parsed.enabled}, "
+            f"max_per_hour={parsed.max_per_hour}, max_per_day={parsed.max_per_day}."
+        ]
+        if values.get("apply"):
+            with edit_lock(candidate.directory):
+                services.settings.set(
+                    "proactive",
+                    {
+                        "enabled": parsed.enabled,
+                        "max_per_hour": parsed.max_per_hour,
+                        "max_per_day": parsed.max_per_day,
+                    },
+                )
+            lines.append(
+                "Saved to plugin settings (plugins.entries.wechat-native.settings.proactive). "
+                "Restart the Hermes gateway to apply."
+            )
+        else:
+            lines.append("Dry run. Use --apply to write.")
+        return CliResult("\n".join(lines), status=0)
+
+    return _run_guarded(_run)
+
+
+def cmd_rebase(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
+    def _run() -> CliResult:
+        services = ctx.services
+        ps = _platform_settings(services)
+        cfg = Settings.from_sdk(services, ps)
+        api = Native(cfg)
+        api.permissions()
+        own = api.identity()
+        _, newest = api.page()
+        info = inspect_ledger(cfg.directory / "state.db", scope=(cfg.account, own, cfg.owner))
+        check("cursor" in info, "ledger is not initialized; start the bridge normally")
+        old_cursor = info["cursor"]
+        unknown_count = len(info.get("unresolved_turns", []))
+        lines = [
+            f"Ledger cursor: {old_cursor} -> Native newest cursor: {newest} "
+            f"(unresolved turns: {unknown_count})."
+        ]
+        if values.get("apply"):
+            with edit_lock(cfg.directory):
+                old_c, new_c, _ = rebase_cursor(
+                    cfg, own, newest, ack_unknown=bool(values.get("ack_unknown"))
+                )
+            lines.append(
+                f"Rebased cursor {old_c} -> {new_c} while preserving all idempotency records. "
+                "You may now restart the Hermes gateway."
+            )
+        else:
+            lines.append("Dry run. Stop the gateway and pass --apply to update the cursor.")
         return CliResult("\n".join(lines), status=0)
 
     return _run_guarded(_run)

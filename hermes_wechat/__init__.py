@@ -8,16 +8,22 @@ from .commands import (
     check_requirements,
     cmd_doctor,
     cmd_groups,
+    cmd_ledger,
     cmd_lookup,
+    cmd_proactive,
+    cmd_rebase,
     cmd_status,
     credential_key,
     interactive_setup,
+    parse_target,
     seed_platform,
+    standalone_send,
     validate_platform,
 )
 from .config import (
     ENV_ACCOUNT,
     ENV_ALLOWED_USERS,
+    ENV_HOME_CHANNEL,
     ENV_OWNER,
     ENV_TOKEN,
     ENV_URL,
@@ -38,7 +44,10 @@ plugin.platform(
         config_connected=validate_platform,
         seed=seed_platform,
         credential=credential_key,
+        standalone_send=standalone_send,
+        parse_target=parse_target,
         setup=interactive_setup,
+        home_channel_env=ENV_HOME_CHANNEL,
         required_env=(ENV_URL, ENV_ACCOUNT, ENV_OWNER, ENV_TOKEN),
         env_enable_credentials=(ENV_TOKEN,),
         allowed_users_env=ENV_ALLOWED_USERS,
@@ -94,6 +103,18 @@ plugin.cli_command(
 )(cmd_groups)
 
 plugin.cli_command(
+    "wechat-native proactive",
+    "Configure opt-in owner-only proactive delivery (cron/notifications); dry-run by default",
+    arguments=(
+        CliArgument("--enable", flag=True, help="Enable owner-only proactive delivery"),
+        CliArgument("--disable", flag=True, help="Disable proactive delivery"),
+        CliArgument("--max-per-hour", kind=int, help="Hourly rate limit (1-120)"),
+        CliArgument("--max-per-day", kind=int, help="Daily rate limit (1-500)"),
+        CliArgument("--apply", flag=True, help="Write changes to plugin settings"),
+    ),
+)(cmd_proactive)
+
+plugin.cli_command(
     "wechat-native doctor",
     "Read-only verification of token, account, allowlist, and ledger",
 )(cmd_doctor)
@@ -102,3 +123,21 @@ plugin.cli_command(
     "wechat-native status",
     "Print local bridge ledger status JSON",
 )(cmd_status)
+
+plugin.cli_command(
+    "wechat-native ledger",
+    "Inspect detailed privacy-safe ledger diagnostics (hashes and states only)",
+)(cmd_ledger)
+
+plugin.cli_command(
+    "wechat-native rebase",
+    "Safely advance an expired Native cursor without deleting idempotency records",
+    arguments=(
+        CliArgument("--apply", flag=True, help="Update stored cursor to current Native head"),
+        CliArgument(
+            "--ack-unknown",
+            flag=True,
+            help="Acknowledge unresolved sends before rebasing",
+        ),
+    ),
+)(cmd_rebase)
