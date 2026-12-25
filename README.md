@@ -19,7 +19,7 @@
 
 ## 中文完整指南
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.4.0-alpha.1 开发版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.4.0 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|
@@ -30,7 +30,7 @@
 | [媒体](docs/media.md) | 图片、文件、表情、语音可分别授权。支持受控素材、语音合成（可选 `auto_voice_reply` 语音来语音回、中英文触发词）和把回复生成 TXT 文件 |
 | 当前限制 | Linux 单账号、单实例、串行处理。暂不支持视频、通话或自动登录；`v0.4+` 依赖 Hermes Agent `>=1.1.0`（`hermes_sdk`） |
 
-在 Linux x86-64 上用 Hermes v1.0.8 和 Agent WeChat Native 验证了原生插件校验、私聊纯文本与四类媒体真机收发（含本地准备原生表情发送与语音合成回复），以及开发 Hub 下的双群、多成员、重启和卸载。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
+在 Linux x86-64 上用 Hermes v1.1.1（`hermes_sdk`）和 Agent WeChat Native 完成了 `--require-sdk` 零告警校验，以及私聊纯文本、引用上下文、转发链接/公众号卡片、主人受控主动投递、四类媒体真机收发（含本地准备原生表情发送与语音来语音回 TTS 回复）端到端验收；并在开发 Hub 下验证了双群、多成员、重启和卸载。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
 
 ## 媒体能力
 
