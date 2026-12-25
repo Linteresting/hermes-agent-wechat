@@ -187,7 +187,7 @@ def download(api, turn):
     return Attachment(kind, "attachment.bin", data)
 
 
-def read_file(root, name, limit):
+def read_file(root, name, limit, *, require_private_mode=True):
     private_dir(root)
     check(
         type(name) is str and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,126}", name),
@@ -204,7 +204,7 @@ def read_file(root, name, limit):
             stat.S_ISREG(info.st_mode)
             and info.st_uid == os.geteuid()
             and info.st_nlink == 1
-            and not info.st_mode & 0o077
+            and (not require_private_mode or not info.st_mode & 0o077)
             and 0 < info.st_size <= limit,
             "invalid private file",
         )
@@ -251,12 +251,17 @@ def check_library(cfg):
 
 
 def synthesize(cfg, text):
-    from tools.tts_tool import text_to_speech_tool
+    from tools.registry import discover_builtin_tools, registry
 
     check(cfg.media.tts and len(text) <= 500, "TTS disabled or response too long")
+    if registry.get_entry("text_to_speech") is None:
+        discover_builtin_tools()
     with tempfile.TemporaryDirectory(dir=cfg.directory) as tmp:
         root = Path(tmp)
-        raw = json.loads(text_to_speech_tool(text=text, output_path=str(root / "answer.mp3")))
+        dispatched = registry.dispatch(
+            "text_to_speech", {"text": text, "output_path": str(root / "answer.mp3")}
+        )
+        raw = json.loads(dispatched) if isinstance(dispatched, str) else dispatched
         check(type(raw) is dict, "invalid TTS response")
         paths = raw.get("file_paths") or [raw.get("file_path")]
         check(
@@ -268,7 +273,12 @@ def synthesize(cfg, text):
             "TTS did not return one private audio file",
         )
         path = Path(paths[0])
-        return Attachment("voice", path.name, read_file(root, path.name, cfg.media.max_bytes))
+        # The parent temp directory is 0700; TTS backends may write output under default umask 022.
+        return Attachment(
+            "voice",
+            path.name,
+            read_file(root, path.name, cfg.media.max_bytes, require_private_mode=False),
+        )
 
 
 def prepare_source(api, turn, kind, attachment):

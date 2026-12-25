@@ -20,8 +20,8 @@ python -m build --wheel
 
 准备三份互不混用的环境。
 
-1. 将桥接 wheel 安装到空 Python 虚拟环境，设置 HAW_CLI 为其中的 hermes-wechat 绝对路径。不要把桥接源码放进 PYTHONPATH。
-2. 在全新 Hermes 源码目录执行 `uv sync --frozen --no-dev --extra messaging --python 3.14`，设置 HERMES_BIN 为该环境 .venv/bin/hermes 的绝对路径。Gateway 仅通过安装的八个插件文件加载产品代码。控制命令使用的 PyYAML 无需装入 Gateway 环境。
+1. 直接在源码目录对插件运行 `hermes plugins validate ./hermes_wechat`，并按下方命令运行离线单元测试。
+2. 在全新 Hermes 源码目录执行 `uv sync --frozen --no-dev --extra messaging --python 3.14`，设置 `HERMES_BIN` 为该环境 `.venv/bin/hermes` 的绝对路径。Gateway 通过安装到 `$HERMES_HOME/plugins/wechat-native` 的 9 个插件文件加载产品代码（零额外第三方依赖）。
 3. 在单独的 Agent WeChat 源码目录用上游 Rust 1.93.1 工具链执行以下命令。构建完先将 wx-dev 复制到构建树外保留原版二进制。
 
 ```bash
@@ -35,7 +35,6 @@ cp packages/native-client-rust/target/debug/wx-dev /path/to/wx-dev-stock
 在只有回环接口的可丢弃 Linux 用户和网络命名空间中，以非 root 用户从桥接仓库执行。命名空间中仅挂载测试依赖、构建产物和空的可写临时目录。不要挂载生产凭据、真实 HOME、容器管理套接字等。
 
 ```bash
-export HAW_CLI=/path/to/installer/bin/hermes-wechat
 export HERMES_BIN=/path/to/hermes/.venv/bin/hermes
 export WX_DEV=/path/to/wx-dev-stock
 export WX_GROUP_SOURCE=/path/to/wx-dev-groups

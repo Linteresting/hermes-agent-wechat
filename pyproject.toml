@@ -4,14 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "hermes-agent-wechat"
-version = "0.2.0a2"
-description = "An opt-in media bridge between Hermes Gateway and Agent WeChat Native"
+version = "0.3.0"
+description = "A native Hermes platform plugin for Agent WeChat Native (text and opt-in media)"
 requires-python = ">=3.11"
 readme = "README.md"
-dependencies = ["PyYAML>=6.0"]
-
-[project.scripts]
-hermes-wechat = "hermes_wechat.cli:main"
+dependencies = []
 
 [tool.setuptools]
 packages = ["hermes_wechat"]

@@ -4,10 +4,9 @@
 
 ## 安装检查
 
-1. 用普通系统用户安装 wheel，运行 `hw --version` 记录版本。确认目标 Hermes 主目录正确且具有所需访问权限。
-2. 用 `lookup` 确认主人、测试群和群内成员 ID。不要根据昵称自动放行。初始化后 `doctor` 应显示账号在线、read/send、正确群数。查不到成员时先让 Native 同步，勿改用管理员令牌。
-3. 预览安装，检查命令列出的目标目录，应用后再运行 `doctor`，预期安装状态为 verified。
-4. 启动唯一的 Gateway，等待状态变为 running。保留原始配置备份。不要向公开仓库上传备份、令牌、群号或完整日志。
+1. 使用 `hermes plugins install` 安装并启用 `wechat-native`，运行 `hermes plugins validate` 确认零告警通过。
+2. 运行 `hermes gateway setup` 或 `hermes wechat-native lookup` 确认主人、测试群和群内成员 ID。不要根据昵称自动放行。配置后执行 `hermes wechat-native doctor`，应显示账号在线、scoped 令牌权限准确、主人与群数正确。查不到成员时先让 Native 同步，勿改用管理员令牌。
+3. 启动唯一的 `hermes gateway run`，等待 `hermes wechat-native status` 显示 `running`。不要向公开仓库上传 `.env`、令牌、群号或完整日志。
 
 ## 手机验收
 
