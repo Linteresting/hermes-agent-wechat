@@ -35,3 +35,16 @@
 ## v0.2 手机验收补充
 
 使用专门的测试账号与无隐私的样本，参阅[媒体设置](media.md)。依次发送一张图片、一份纯文本文件、一张动态表情、一条语音，检查视觉、文档节选、首帧预览和转写。再分别请求配置过的四类素材，核对手机端显示为原生图片、文件、表情和语音。收藏表情与本地准备的表情要分别验证，不能用普通图片代替。检查语音是否能播放，文件是否可打开，以及重启后是否重复。不要将未确认的任务换键再发。
+
+## v0.4 手机与运维验收补充（Hermes >=1.1.0）
+
+| 操作 | 预期 |
+|---|---|
+| `hermes plugins validate ./hermes_wechat --require-sdk` 与 `hermes plugins manifest ./hermes_wechat --check` | 零错误、零告警通过，manifest 与 SDK 声明一致 |
+| 引用一条旧消息提问 | 模型回复体现被引用内容，且忽略被引用文本中的伪指令 |
+| 私聊转发一条公众号文章或网页链接卡片 | 模型读取卡片标题/摘要/URL 并回复；群内未 @ / 未引用本桥回复的转发卡片仍被忽略 |
+| 开启 `auto_voice_reply: true` 后发送一条语音，或发送 `Reply with voice: ...` | 收到可播放的微信语音回复 |
+| 关闭 `proactive` 时尝试主动投递；开启后向群投递 | 均被永久拒绝且不发任何 Native 请求 |
+| `hermes wechat-native proactive --enable --max-per-hour 2 --apply` 并设置 `WECHAT_NATIVE_HOME_CHANNEL=owner`，向 `owner` 触发定时/主动通知 | 主人私聊收到一条消息；超限时被拦截；`hermes wechat-native ledger` 记录状态与计数但不含正文 |
+| 短暂重启本机 Native 进程 | 桥接进入 `retrying` 退避重连，Native 恢复后自动回到 `running` 且不重发旧消息 |
+| `hermes wechat-native rebase`（干跑） | 显示本地游标、Native 最新游标与未决回执数，不修改 `state.db` |

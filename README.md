@@ -23,11 +23,12 @@
 
 | 支持范围 | 行为 |
 |---|---|
-| 主人私聊 | 只允许指定的另一个微信联系人。忽略机器人自己的消息、陌生私聊和斜杠命令 |
+| 主人私聊 | 只允许指定的另一个微信联系人。忽略机器人自己的消息、陌生私聊和斜杠命令；支持引用上下文与转发链接/公众号卡片解析 |
 | 群聊 | 默认关闭。只能由名单内的群成员通过微信原生 @ 或引用同群内本桥已受理的回复触发 |
-| 重启与恢复 | 首次启动跳过历史，后续按游标恢复。回复前检查撤回，回执不明时不重发 |
-| [媒体](docs/media.md) | 图片、文件、表情、语音可分别授权。支持受控素材、语音合成和把回复生成 TXT 文件 |
-| 当前限制 | Linux 单账号、单实例、串行处理。已真机验证私聊纯文本、四类媒体收发、本地原生表情准备发送及 TTS 语音回复；暂不支持视频、主动通知、通话或自动登录 |
+| 主动投递（可选） | 默认关闭。经 `hermes wechat-native proactive --enable --apply` 显式授权后，仅允许向主人私聊（`owner`）发送定时提醒/通知，带独立频控与 SQLite 审计账本 |
+| 重启与恢复 | 首次启动跳过历史，后续按游标恢复。读链路短暂断连自动退避重连；回复前检查撤回，回执不明时不重发；支持 `ledger` 巡检与 `rebase` 安全恢复过期游标 |
+| [媒体](docs/media.md) | 图片、文件、表情、语音可分别授权。支持受控素材、语音合成（可选 `auto_voice_reply` 语音来语音回、中英文触发词）和把回复生成 TXT 文件 |
+| 当前限制 | Linux 单账号、单实例、串行处理。暂不支持视频、通话或自动登录；`v0.4+` 依赖 Hermes Agent `>=1.1.0`（`hermes_sdk`） |
 
 在 Linux x86-64 上用 Hermes v1.0.8 和 Agent WeChat Native 验证了原生插件校验、私聊纯文本与四类媒体真机收发（含本地准备原生表情发送与语音合成回复），以及开发 Hub 下的双群、多成员、重启和卸载。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
 
@@ -51,10 +52,11 @@ hermes plugins install https://github.com/Linteresting/hermes-agent-wechat#herme
 hermes plugins enable wechat-native
 ```
 
-本地源码测试时也可校验或安装本地目录：
+本地源码测试时也可校验 SDK 声明与 manifest 一致性：
 
 ```bash
-hermes plugins validate ./hermes_wechat
+hermes plugins validate ./hermes_wechat --require-sdk
+hermes plugins manifest ./hermes_wechat --check
 ```
 
 ### 2. 交互式配置与联系人查找
@@ -94,15 +96,35 @@ hermes wechat-native doctor
 
 禁用所有群使用 `hermes wechat-native groups --clear --apply`（支持离线清空）。不在名单里的成员即使 `@` 也不会触发；纯文本 `@`、`@所有人`、私聊回执或其他群的引用均不触发。只有同群内本桥有确认记录且能核实来自本账号的引用才会触发。每个群成员的会话键独立，群内回复对全群可见。
 
-### 4. 启动、状态与卸载
+### 4. 可选：主人主动投递（Cron / 定时提醒）
 
-在前台或专用服务中启动 `hermes gateway run`（同一微信账号仅允许一个活跃消费者）。另一终端可查看本地账本状态：
+默认关闭。启用后**仅允许向主人私聊发送纯文本通知**（任何群聊或非主人目标一律永久拒绝），并受每小时/每日限流与 SQLite 审计保护：
+
+```bash
+# 在当前 Profile 的 .env 中设置 WECHAT_NATIVE_HOME_CHANNEL=owner
+hermes wechat-native proactive --enable --max-per-hour 12 --max-per-day 60
+hermes wechat-native proactive --enable --max-per-hour 12 --max-per-day 60 --apply
+```
+
+停用主动投递执行 `hermes wechat-native proactive --disable --apply`。详细策略见[运行和数据边界](docs/operations.md)。
+
+### 5. 启动、状态、运维与卸载
+
+在前台或专用服务中启动 `hermes gateway run`（同一微信账号仅允许一个活跃消费者）。另一终端可查看状态或脱敏账本详情：
 
 ```bash
 hermes wechat-native status
+hermes wechat-native ledger
 ```
 
-- 调整群名单、媒体配置或轮换令牌后重启 Gateway。高级选项在 `config.yaml` 的 `platforms.wechat_native.extra` 中（如 `poll_seconds` 默认 2 秒、`max_age_seconds` 默认 300 秒、`media`）。
+若本机 Native 短暂重启，桥接会自动退避重连并在恢复后回到 `running`（绝不自动重试发信 POST）。若因长期停机遇到 Native `HTTP 410` 游标过期，先核对 `ledger`，停机后安全推进游标（保留所有历史幂等记录，切勿删库）：
+
+```bash
+hermes wechat-native rebase          # 干跑预览
+hermes wechat-native rebase --apply  # 存在未决回执时需核对后显式加 --ack-unknown
+```
+
+- 调整群名单、主动投递、媒体配置或轮换令牌后重启 Gateway。插件配置保存在 `plugins.entries.wechat-native.settings`（同时兼容 `platforms.wechat_native.extra` 中的 `poll_seconds`、`max_age_seconds`、`media`、`proactive`）。
 - 卸载或停用使用 Hermes 原生命令：`hermes plugins disable wechat-native` 或 `hermes plugins remove wechat-native`。`<HERMES_HOME>/plugin-data/wechat-native/state.db` 账本会保留，请勿通过删库解决重复投递或未知回执。
 
 ## 方式二：Docker Compose 隔离部署

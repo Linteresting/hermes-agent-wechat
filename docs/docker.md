@@ -1,6 +1,6 @@
 # 用 Docker Compose 运行
 
-适用于 Linux Docker Engine 和支持 `docker compose up --wait` 的 Compose v2 或更新版本。首次构建需要访问 Docker Hub、GitHub、Debian、SQLite 和 Python 软件仓库。镜像使用 Hermes v1.0.8 的原版源码与依赖锁、Python 3.14、SQLite 3.53.4。不要在自己的 Hermes 安装目录或微信数据目录里解压、构建项目。
+适用于 Linux Docker Engine 和支持 `docker compose up --wait` 的 Compose v2 或更新版本。首次构建需要访问 Docker Hub、GitHub、Debian、SQLite 和 Python 软件仓库。镜像使用 Hermes v1.1.1 的原版源码与依赖锁、Python 3.14、SQLite 3.53.4。不要在自己的 Hermes 安装目录或微信数据目录里解压、构建项目。
 
 默认使用纯文本授权。接收图片、文件、表情或语音，以及本地制作表情需要额外的 media 权限。签发令牌前请先参阅[媒体模式](media.md)。
 
@@ -62,7 +62,7 @@ docker compose run --rm gateway lookup --kind group --search '测试群'
 docker compose run --rm gateway lookup --room 'example@chatroom' --search '群成员昵称'
 ```
 
-使用准确 ID 填写 owner。群聊默认关闭。取得成员同意后，按下例替换 groups 对象。只有明确列出的成员才能触发。首次测试建议先保持空对象。
+使用准确 ID 填写 owner。群聊默认关闭。取得成员同意后，按下例替换 groups 对象。只有明确列出的成员才能触发。首次测试建议先保持空对象。若需启用仅限主人的定时主动通知，可另行加入 `"proactive": {"enabled": true, "max_per_hour": 12, "max_per_day": 60}`（默认关闭）。
 
 ```json
 {"example@chatroom": ["example_member", "another_member"]}
@@ -97,4 +97,4 @@ docker compose exec gateway python /app/start.py status
 | 源码校验失败 | 检查下载是否中断、上游归档是否变化。不要跳过摘要校验 |
 | 更改登录和身份后被拒绝 | 不要覆盖旧账本。切换用户应使用全新的项目目录及卷，旧实例停止后再启用 |
 
-当前验证范围为 Linux x86-64。Docker Desktop、rootless Docker、远程 Docker 主机及其他架构尚未验证。Compose 模式使用 OpenAI 兼容接口。使用其他 Hermes 模型或复用已配置的模型登录请参考 [手动安装](../README.md#手动安装到已有-hermes)。
+当前验证范围为 Linux x86-64。Docker Desktop、rootless Docker、远程 Docker 主机及其他架构尚未验证。Compose 模式使用 OpenAI 兼容接口。使用其他 Hermes 模型或复用已配置的模型登录请参考 [原生安装到已有 Hermes](../README.md#方式一原生安装到已有-hermes推荐)。
