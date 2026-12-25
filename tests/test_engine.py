@@ -4,10 +4,14 @@ import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
-from hermes_wechat.config import BridgeError, Settings, endpoint
-from hermes_wechat.engine import Engine
-from hermes_wechat.ledger import summary
-from hermes_wechat.native import Native, cursor
+import sdk_shim
+
+sdk_shim.install()
+
+from hermes_wechat.config import BridgeError, Settings, endpoint  # noqa: E402
+from hermes_wechat.engine import Engine  # noqa: E402
+from hermes_wechat.ledger import summary  # noqa: E402
+from hermes_wechat.native import Native, cursor  # noqa: E402
 
 
 def event(mid="m1", pos="1", chat="owner"):

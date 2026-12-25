@@ -158,6 +158,8 @@ def _platform_extra(cfg):
         "account": cfg.account,
         "owner": cfg.owner,
         "groups": cfg.groups,
+        "allow_from": [cfg.owner],
+        "group_allow_from": sorted({u for members in cfg.groups.values() for u in members}),
         "poll_seconds": cfg.poll_seconds,
         "max_age_seconds": cfg.max_age_seconds,
         "media": {

@@ -4,17 +4,17 @@ WORKDIR /opt/hermes
 
 FROM base AS build
 RUN python -m pip install --no-cache-dir --disable-pip-version-check uv==0.13.5
-# Hermes v1.0.8, no private fork or patches.
+# Hermes v1.1.1, no private fork or patches.
 RUN python - <<'PY'
 import hashlib, pathlib, tarfile, time, urllib.request
 archive = pathlib.Path("/tmp/hermes.tar.gz")
-rev = "a6a705983d77be85fa50121eb5f7768f4f6c321d"
+rev = "4f19896848cf7d09d934ec99c12f1c2e6c7de6ec"
 for attempt in range(3):
     try:
         with urllib.request.urlopen(f"https://codeload.github.com/NousResearch/hermes-agent/tar.gz/{rev}", timeout=90) as response, archive.open("wb") as dst:
             while chunk := response.read(1024 * 1024):
                 dst.write(chunk)
-        if hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() != "eb18b541bca1e2d770fdfba217aa4dff64ada7cb783e058952cb822010ed12a6":
+        if hashlib.file_digest(archive.open("rb"), "sha256").hexdigest() != "a9048560355b4ab52b4929cda78390a6798ad1b75307d037516359d313ddd40e":
             raise ValueError("Hermes source checksum mismatch")
         break
     except Exception:

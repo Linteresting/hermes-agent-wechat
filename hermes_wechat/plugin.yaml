@@ -1,11 +1,11 @@
 name: wechat-native
 label: Agent WeChat Native
 kind: platform
-version: 0.3.1
+version: 0.4.0a1
 author: Linteresting
 license: MIT
 homepage: https://github.com/Linteresting/hermes-agent-wechat
-requires_hermes: ">=1.0.8"
+requires_hermes: ">=1.1.0"
 platforms:
   - linux
 description: >-

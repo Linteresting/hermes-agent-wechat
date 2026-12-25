@@ -9,9 +9,12 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import sdk_shim
 import yaml
 
-from hermes_wechat.config import BridgeError
+sdk_shim.install()
+
+from hermes_wechat.config import BridgeError  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 SPEC = importlib.util.spec_from_file_location("container_start", ROOT / "deploy/start.py")

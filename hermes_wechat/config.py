@@ -4,6 +4,7 @@ import ipaddress
 import os
 import re
 import stat
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -14,6 +15,8 @@ ENV_OWNER = "WECHAT_NATIVE_OWNER"
 ENV_TOKEN = "WECHAT_NATIVE_TOKEN"
 ENV_POLL_SECONDS = "WECHAT_NATIVE_POLL_SECONDS"
 ENV_MAX_AGE_SECONDS = "WECHAT_NATIVE_MAX_AGE_SECONDS"
+ENV_OUTBOX = "HERMES_WECHAT_OUTBOX"
+ENV_ALLOWED_USERS = "WECHAT_NATIVE_ALLOWED_USERS"
 
 PLUGIN_DATA_NAME = "wechat-native"
 DEFAULT_URL = "http://127.0.0.1:6174"
@@ -26,6 +29,15 @@ class BridgeError(Exception):
 def check(ok, reason):
     if not ok:
         raise BridgeError(reason)
+
+
+def _thaw(value):
+    """Convert read-only SDK settings containers (MappingProxyType / tuple) into plain objects."""
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, tuple):
+        return [_thaw(v) for v in value]
+    return value
 
 
 def private_dir(path):
@@ -50,26 +62,6 @@ def ensure_private_dir(path):
         path.chmod(0o700)
     private_dir(path)
     return path
-
-
-def default_state_dir():
-    try:
-        from plugins.plugin_storage import plugin_data_dir
-
-        return ensure_private_dir(plugin_data_dir(PLUGIN_DATA_NAME))
-    except ImportError:
-        home = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")).expanduser().absolute()
-        return ensure_private_dir(home / "plugin-data" / PLUGIN_DATA_NAME)
-
-
-def get_scoped_env(name, default=""):
-    try:
-        from gateway.platforms._shared import get_scoped_secret
-
-        value = get_scoped_secret(name, default)
-    except ImportError:
-        value = os.getenv(name, default)
-    return default if value is None else str(value)
 
 
 def parse_token(raw):
@@ -139,6 +131,20 @@ def _parse_int(value, label, low, high):
     return value
 
 
+def _secret(services, name, default=""):
+    value = services.secrets.get(name)
+    return default if value is None else str(value)
+
+
+def read_sdk_setting(services, key, extra, default):
+    value = services.settings.get(key)
+    if value is not None:
+        return _thaw(value)
+    if key in extra:
+        return _thaw(extra[key])
+    return default
+
+
 KINDS = ("image", "file", "sticker", "voice")
 MAX_MEDIA_BYTES = 16 * 1024 * 1024
 
@@ -165,6 +171,7 @@ class MediaOptions:
 
     @classmethod
     def parse(cls, raw):
+        raw = _thaw(raw)
         check(
             type(raw) is dict
             and raw.keys() <= {"receive", "send", "groups", "tts", "max_bytes", "library"},
@@ -223,9 +230,10 @@ class Settings:
     max_age_seconds: int = 300
     media: MediaOptions = field(default_factory=MediaOptions)
     token_value: str | None = field(default=None, repr=False)
+    outbox: Path | None = None
 
     @classmethod
-    def from_mapping(cls, directory, raw, *, token=None):
+    def from_mapping(cls, directory, raw, *, token=None, outbox=None):
         directory = Path(directory)
         private_dir(directory)
         required = {"account", "owner", "url"}
@@ -243,7 +251,12 @@ class Settings:
             data.get("max_age_seconds", 300), "max_age_seconds", 1, 3600
         )
         data["media"] = MediaOptions.parse(data.get("media", {}))
-        cfg = cls(directory, **data, token_value=token)
+        cfg = cls(
+            directory,
+            **data,
+            token_value=token,
+            outbox=Path(outbox).expanduser().absolute() if outbox else None,
+        )
         endpoint(cfg.url)
         check(identifier(cfg.account) and identifier(cfg.owner), "invalid account or owner ID")
         check(type(cfg.groups) is dict and len(cfg.groups) <= 100, "invalid groups")
@@ -260,29 +273,49 @@ class Settings:
         return cfg
 
     @classmethod
-    def from_platform_config(cls, config, *, directory=None):
-        extra = getattr(config, "extra", None) or {}
-        check(type(extra) is dict, "invalid platform extra configuration")
+    def from_sdk(cls, services, platform_settings=None, *, directory=None, groups_override=None):
+        extra = getattr(platform_settings, "extra", None) or {}
+        check(isinstance(extra, Mapping), "invalid platform extra configuration")
+        url = _secret(services, ENV_URL).strip() or extra.get("url") or DEFAULT_URL
+        account = _secret(services, ENV_ACCOUNT).strip() or extra.get("account", "")
+        owner = _secret(services, ENV_OWNER).strip() or extra.get("owner", "")
+        groups = (
+            _thaw(groups_override)
+            if groups_override is not None
+            else read_sdk_setting(services, "groups", extra, {})
+        )
+        media_cfg = read_sdk_setting(services, "media", extra, {})
         raw = {
-            "url": get_scoped_env(ENV_URL, "").strip() or extra.get("url") or DEFAULT_URL,
-            "account": get_scoped_env(ENV_ACCOUNT, "").strip() or extra.get("account", ""),
-            "owner": get_scoped_env(ENV_OWNER, "").strip() or extra.get("owner", ""),
-            "groups": extra.get("groups", {}),
-            "media": extra.get("media", {}),
+            "url": url,
+            "account": account,
+            "owner": owner,
+            "groups": groups,
+            "media": media_cfg,
         }
-        env_poll = get_scoped_env(ENV_POLL_SECONDS, "").strip()
+        env_poll = _secret(services, ENV_POLL_SECONDS).strip()
         if env_poll:
             raw["poll_seconds"] = env_poll
-        elif "poll_seconds" in extra:
-            raw["poll_seconds"] = extra["poll_seconds"]
-        env_age = get_scoped_env(ENV_MAX_AGE_SECONDS, "").strip()
+        else:
+            poll = read_sdk_setting(services, "poll_seconds", extra, None)
+            if poll is not None:
+                raw["poll_seconds"] = poll
+        env_age = _secret(services, ENV_MAX_AGE_SECONDS).strip()
         if env_age:
             raw["max_age_seconds"] = env_age
-        elif "max_age_seconds" in extra:
-            raw["max_age_seconds"] = extra["max_age_seconds"]
-        target = ensure_private_dir(directory) if directory is not None else default_state_dir()
-        return cls.from_mapping(target, raw)
+        else:
+            age = read_sdk_setting(services, "max_age_seconds", extra, None)
+            if age is not None:
+                raw["max_age_seconds"] = age
+        target = ensure_private_dir(directory if directory is not None else services.data_dir)
+        outbox_raw = _secret(services, ENV_OUTBOX).strip()
+        token_raw = services.secrets.get(ENV_TOKEN)
+        return cls.from_mapping(
+            target,
+            raw,
+            token="" if token_raw is None else str(token_raw),
+            outbox=outbox_raw or None,
+        )
 
     def token(self):
-        raw = self.token_value if self.token_value is not None else get_scoped_env(ENV_TOKEN, "")
+        raw = self.token_value if self.token_value is not None else os.getenv(ENV_TOKEN, "")
         return parse_token(raw)
