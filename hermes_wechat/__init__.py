@@ -7,6 +7,7 @@ from .adapter import WeChatTransport
 from .commands import (
     check_requirements,
     cmd_doctor,
+    cmd_friends,
     cmd_groups,
     cmd_ledger,
     cmd_lookup,
@@ -66,7 +67,7 @@ plugin.platform(
         traits=PlatformTraits(
             max_message_length=4096,
             supports_message_editing=False,
-            serial_receive_loop=True,
+            serial_receive_loop=False,
             emoji="💬",
         ),
     )
@@ -101,6 +102,24 @@ plugin.cli_command(
         CliArgument("--apply", flag=True, help="Write changes to plugin settings"),
     ),
 )(cmd_groups)
+
+plugin.cli_command(
+    "wechat-native friends",
+    "Configure the allowlisted non-owner DM friends and per-friend quotas; dry-run by default",
+    arguments=(
+        CliArgument(
+            "--friend",
+            repeat=True,
+            help="Exact direct thread ID of an authorized friend (repeatable)",
+        ),
+        CliArgument("--clear", flag=True, help="Remove all allowlisted friends (works offline)"),
+        CliArgument("--allow-media", flag=True, help="Allow media receive/send for friends"),
+        CliArgument("--no-media", flag=True, help="Restrict friends to text only (default)"),
+        CliArgument("--max-per-hour", kind=int, help="Per-friend hourly turn limit (1-200)"),
+        CliArgument("--max-per-day", kind=int, help="Per-friend daily turn limit (1-1000)"),
+        CliArgument("--apply", flag=True, help="Write changes to plugin settings"),
+    ),
+)(cmd_friends)
 
 plugin.cli_command(
     "wechat-native proactive",

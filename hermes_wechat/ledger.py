@@ -25,8 +25,11 @@ _SCHEMA = """
     CREATE TABLE IF NOT EXISTS proactive_sends(
         key TEXT PRIMARY KEY, created INTEGER NOT NULL, source TEXT NOT NULL,
         state TEXT NOT NULL, reply TEXT);
+    CREATE TABLE IF NOT EXISTS friend_usage(
+        key TEXT PRIMARY KEY, sender TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS replies ON turns(room,reply);
     CREATE INDEX IF NOT EXISTS proactive_created ON proactive_sends(created);
+    CREATE INDEX IF NOT EXISTS friend_usage_sender ON friend_usage(sender,created);
 """
 
 
@@ -141,11 +144,24 @@ def inspect_ledger(path, *, scope=None, limit=20):
                     (limit,),
                 )
             ]
+        friend_usage_window = {"last_hour": 0, "last_day": 0}
+        if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='friend_usage'"
+        ).fetchone():
+            friend_usage_window["last_hour"] = db.execute(
+                "SELECT count(*) FROM friend_usage WHERE created >= ?",
+                (now - 3600,),
+            ).fetchone()[0]
+            friend_usage_window["last_day"] = db.execute(
+                "SELECT count(*) FROM friend_usage WHERE created >= ?",
+                (now - 86400,),
+            ).fetchone()[0]
         return {
             **base,
             "unresolved_turns": unresolved_turns,
             "unresolved_proactive": unresolved_proactive,
             "proactive_window": proactive_window,
+            "friend_usage_window": friend_usage_window,
         }
 
 
@@ -220,6 +236,7 @@ def finalize_proactive(cfg, key, state, server_id=None, *, previous="sending"):
 class Ledger:
     def __init__(self, cfg, own, newest):
         private_dir(cfg.directory)
+        self.cfg = cfg
         self.path = cfg.directory / "state.db"
         self.fd = os.open(
             cfg.directory / "consumer.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
@@ -271,6 +288,33 @@ class Ledger:
             self.db.execute("UPDATE feed SET cursor=? WHERE id=1", (position,))
             if turn is None:
                 return False
+            if getattr(turn, "role", None) == "friend":
+                if self.db.execute("SELECT 1 FROM turns WHERE key=?", (turn.key,)).fetchone():
+                    return False
+                now = int(time.time())
+                sender_hash = digest(turn.sender)
+                policy = self.cfg.friend_policy
+                hour_count = self.db.execute(
+                    "SELECT count(*) FROM friend_usage WHERE sender=? AND created >= ?",
+                    (sender_hash, now - 3600),
+                ).fetchone()[0]
+                if hour_count >= policy.max_per_hour:
+                    return False
+                day_count = self.db.execute(
+                    "SELECT count(*) FROM friend_usage WHERE sender=? AND created >= ?",
+                    (sender_hash, now - 86400),
+                ).fetchone()[0]
+                if day_count >= policy.max_per_day:
+                    return False
+                self.db.execute(
+                    "INSERT INTO turns(key,room,state) VALUES(?,?,'running')",
+                    (turn.key, digest(turn.chat)),
+                )
+                self.db.execute(
+                    "INSERT INTO friend_usage(key,sender,created) VALUES(?,?,?)",
+                    (turn.key, sender_hash, now),
+                )
+                return True
             return (
                 self.db.execute(
                     "INSERT OR IGNORE INTO turns(key,room,state) VALUES(?,?,'running')",

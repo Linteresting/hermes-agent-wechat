@@ -5,7 +5,7 @@
 > A native [Hermes Agent](https://github.com/NousResearch/hermes-agent) platform plugin (`wechat-native`) that bridges allowlisted personal WeChat text and opt-in media through a local [Agent WeChat Native](https://github.com/thisnick/agent-wechat) loopback HTTP daemon. Zero third-party Python dependencies; zero upstream patches; text-only by default. Independently maintained and not affiliated with Tencent/WeChat.
 >
 > - **Requirements:** Linux (`>=1.1.0` Hermes Agent with `hermes_sdk`) and a separately running local Agent WeChat Native daemon on loopback HTTP (e.g. `http://127.0.0.1:6174`) with a **single-account scoped token** (`read` + `send`, plus `media` only if media is enabled).
-> - **Safety & Reliability:** Explicit owner-only DM allowlist; opt-in group allowlist triggered only by native `@` mentions or quotes of this bridge's own accepted replies; pre-send recall and membership rechecks; single-POST idempotent delivery ledger in `<HERMES_HOME>/plugin-data/wechat-native/state.db` (hashes and states only, never message bodies); opt-in owner-only proactive/cron delivery with SQLite rate limits and audit ledger; quoted-context & link/article card parsing; transient read-path auto-reconnect; credentials kept in Hermes `.env` via secret scope (`WECHAT_NATIVE_URL`, `WECHAT_NATIVE_ACCOUNT`, `WECHAT_NATIVE_OWNER`, `WECHAT_NATIVE_TOKEN`; optional `WECHAT_NATIVE_POLL_SECONDS`, `WECHAT_NATIVE_MAX_AGE_SECONDS`, `HERMES_WECHAT_OUTBOX`, `WECHAT_NATIVE_ALLOWED_USERS`, `WECHAT_NATIVE_HOME_CHANNEL`).
+> - **Safety & Reliability:** Explicit owner DM allowlist plus opt-in non-owner `friends` DM allowlist with per-friend hourly/daily quotas and default text-only isolation; opt-in group allowlist triggered only by native `@` mentions or quotes of this bridge's own accepted replies, with in-memory recent group context (never persisted, auto-evicted on recall); native quoted replies (`quote`), group `@` mentions (`mentions`), and best-effort 1:1 typing indicators (`TypingTransport`); Combine-and-Forward chat history (`chatHistory`) & link/article card parsing; per-chat serial, cross-chat bounded concurrent turn processing; pre-send recall and membership rechecks; single-POST idempotent delivery ledger in `<HERMES_HOME>/plugin-data/wechat-native/state.db` (hashes and states only, never message bodies); opt-in owner-only proactive/cron delivery with SQLite rate limits and audit ledger; transient read-path auto-reconnect; credentials kept in Hermes `.env` via secret scope (`WECHAT_NATIVE_URL`, `WECHAT_NATIVE_ACCOUNT`, `WECHAT_NATIVE_OWNER`, `WECHAT_NATIVE_TOKEN`; optional `WECHAT_NATIVE_POLL_SECONDS`, `WECHAT_NATIVE_MAX_AGE_SECONDS`, `HERMES_WECHAT_OUTBOX`, `WECHAT_NATIVE_ALLOWED_USERS`, `WECHAT_NATIVE_HOME_CHANNEL`).
 > - **Quick Start (Native Plugin):**
 >   ```bash
 >   hermes plugins install https://github.com/Linteresting/hermes-agent-wechat#hermes_wechat
@@ -14,21 +14,22 @@
 >   hermes wechat-native doctor    # read-only preflight check
 >   hermes gateway run
 >   ```
->   Once listed in the official Hermes Plugin Catalog, install with `hermes plugins install wechat-native`. Use `hermes wechat-native lookup`, `groups`, `proactive`, `status`, `ledger`, and `rebase` to manage allowlists, opt-in owner cron delivery, and ledger recovery.
-> - **Known Limitations:** Linux only; single WeChat account, single active consumer instance, serial turn processing; no video messages, voice/video calls, or automatic WeChat login (proactive/cron delivery is opt-in and restricted to the owner DM).
+>   Once listed in the official Hermes Plugin Catalog, install with `hermes plugins install wechat-native`. Use `hermes wechat-native lookup`, `groups`, `friends`, `proactive`, `status`, `ledger`, and `rebase` to manage allowlists, per-friend quotas, opt-in owner cron delivery, and ledger recovery.
+> - **Known Limitations:** Linux only; single WeChat account and single active consumer instance per state directory; no video messages, voice/video calls, or automatic WeChat login (proactive/cron delivery is opt-in and restricted to the owner DM).
 
 ## 中文完整指南
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.4.0 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.5.0 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|
-| 主人私聊 | 只允许指定的另一个微信联系人。忽略机器人自己的消息、陌生私聊和斜杠命令；支持引用上下文与转发链接/公众号卡片解析 |
-| 群聊 | 默认关闭。只能由名单内的群成员通过微信原生 @ 或引用同群内本桥已受理的回复触发 |
+| 主人私聊 | 只允许指定的另一个微信联系人。忽略机器人自己的消息、陌生私聊和斜杠命令；支持 1v1「对方正在输入中…」、引用上下文、转发链接/公众号卡片与合并转发聊天记录解析 |
+| 好友私聊（可选） | 默认关闭。经 `hermes wechat-native friends --friend ID --apply` 显式授权后，支持授权好友 1v1 私聊；默认仅文本（不开放媒体）、带独立小时/日频控配额且严禁触发主人主动投递 |
+| 群聊 | 默认关闭。只能由名单内的群成员通过微信原生 @ 或引用同群内本桥已受理的回复触发；支持内存级最近群聊上下文（仅缓冲授权成员、撤回即时清除、绝不落盘）以及原生引用回复与原生 `@` 提问人 |
 | 主动投递（可选） | 默认关闭。经 `hermes wechat-native proactive --enable --apply` 显式授权后，仅允许向主人私聊（`owner`）发送定时提醒/通知，带独立频控与 SQLite 审计账本 |
-| 重启与恢复 | 首次启动跳过历史，后续按游标恢复。读链路短暂断连自动退避重连；回复前检查撤回，回执不明时不重发；支持 `ledger` 巡检与 `rebase` 安全恢复过期游标 |
+| 并发与恢复 | **同会话严格串行、跨会话有界并发**（默认最多 4 路，慢群聊不阻塞主人私聊）。首次启动跳过历史，后续按游标恢复；读链路短暂断连自动退避重连；回复前检查撤回，回执不明时不重发；支持 `ledger` 巡检与 `rebase` 安全恢复过期游标 |
 | [媒体](docs/media.md) | 图片、文件、表情、语音可分别授权。支持受控素材、语音合成（可选 `auto_voice_reply` 语音来语音回、中英文触发词）和把回复生成 TXT 文件 |
-| 当前限制 | Linux 单账号、单实例、串行处理。暂不支持视频、通话或自动登录；`v0.4+` 依赖 Hermes Agent `>=1.1.0`（`hermes_sdk`） |
+| 当前限制 | Linux 单账号、单实例。暂不支持视频、通话或自动登录；`v0.4+` 依赖 Hermes Agent `>=1.1.0`（`hermes_sdk`） |
 
 在 Linux x86-64 上用 Hermes v1.1.1（`hermes_sdk`）和 Agent WeChat Native 完成了 `--require-sdk` 零告警校验，以及私聊纯文本、引用上下文、转发链接/公众号卡片、主人受控主动投递、四类媒体真机收发（含本地准备原生表情发送与语音来语音回 TTS 回复）端到端验收；并在开发 Hub 下验证了双群、多成员、重启和卸载。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
 
@@ -84,9 +85,9 @@ hermes wechat-native doctor
 
 名字可能重复，请按 ID 确认身份；返回 `more: true` 时缩小搜索范围。`doctor` 核对令牌范围、在线状态、主人会话、群成员缓存、素材库与游标，不发送任何消息。
 
-### 3. 可选群聊授权
+### 3. 可选群聊与好友私聊授权
 
-在网关停止时执行。**每次提交将替换整个群名单**，成员必须是准确 ID。默认仅预览，加 `--apply` 才写入 `config.yaml`：
+在网关停止时执行。**每次提交将替换整个群名单**，成员必须是准确 ID。默认仅预览，加 `--apply` 才写入插件配置：
 
 ```bash
 hermes wechat-native groups --group 'room1@chatroom=alice,bob' --group 'room2@chatroom=alice'
@@ -94,7 +95,15 @@ hermes wechat-native groups --group 'room1@chatroom=alice,bob' --group 'room2@ch
 hermes wechat-native doctor
 ```
 
-禁用所有群使用 `hermes wechat-native groups --clear --apply`（支持离线清空）。不在名单里的成员即使 `@` 也不会触发；纯文本 `@`、`@所有人`、私聊回执或其他群的引用均不触发。只有同群内本桥有确认记录且能核实来自本账号的引用才会触发。每个群成员的会话键独立，群内回复对全群可见。
+禁用所有群使用 `hermes wechat-native groups --clear --apply`（支持离线清空）。不在名单里的成员即使 `@` 也不会触发；纯文本 `@`、`@所有人`、私聊回执或其他群的引用均不触发。只有同群内本桥有确认记录且能核实来自本账号的引用才会触发。每个群成员的会话键独立，群内回复对全群可见，且默认自动附带原生引用与 `@` 提问人。
+
+如需开放部分可信好友 1v1 私聊，可使用 `friends` 命令（默认关闭媒体、按好友小时/日限流，且无法使用主人主动投递）：
+
+```bash
+hermes wechat-native friends --friend 'wxid_friend_a' --max-per-hour 20 --max-per-day 100
+hermes wechat-native friends --friend 'wxid_friend_a' --max-per-hour 20 --max-per-day 100 --apply
+hermes wechat-native friends --clear --apply   # 离线清空所有授权好友
+```
 
 ### 4. 可选：主人主动投递（Cron / 定时提醒）
 

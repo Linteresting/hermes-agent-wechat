@@ -182,6 +182,122 @@ class ProactiveOptions:
 
 
 @dataclass(frozen=True)
+class FriendPolicyOptions:
+    """Tiered policy and usage quotas for allowlisted non-owner DM friends."""
+
+    allow_media: bool = False
+    max_per_hour: int = 20
+    max_per_day: int = 100
+
+    @classmethod
+    def parse(cls, raw):
+        raw = _thaw(raw)
+        check(
+            type(raw) is dict and raw.keys() <= {"allow_media", "max_per_hour", "max_per_day"},
+            "invalid friend_policy configuration",
+        )
+        allow_media = raw.get("allow_media", False)
+        check(type(allow_media) is bool, "friend_policy.allow_media must be boolean")
+        max_per_hour = _parse_int(raw.get("max_per_hour", 20), "friend_policy.max_per_hour", 1, 200)
+        max_per_day = _parse_int(raw.get("max_per_day", 100), "friend_policy.max_per_day", 1, 1000)
+        check(max_per_day >= max_per_hour, "friend_policy.max_per_day must be >= max_per_hour")
+        return cls(allow_media=allow_media, max_per_hour=max_per_hour, max_per_day=max_per_day)
+
+
+@dataclass(frozen=True)
+class GroupContextOptions:
+    """In-memory bounded buffer of recent non-trigger group messages for mention/quote turns."""
+
+    enabled: bool = True
+    max_messages: int = 12
+    max_age_seconds: int = 1800
+    max_chars_per_message: int = 300
+    allow_unlisted_members: bool = False
+
+    @classmethod
+    def parse(cls, raw):
+        raw = _thaw(raw)
+        check(
+            type(raw) is dict
+            and raw.keys()
+            <= {
+                "enabled",
+                "max_messages",
+                "max_age_seconds",
+                "max_chars_per_message",
+                "allow_unlisted_members",
+            },
+            "invalid group_context configuration",
+        )
+        enabled = raw.get("enabled", True)
+        check(type(enabled) is bool, "group_context.enabled must be boolean")
+        allow_unlisted = raw.get("allow_unlisted_members", False)
+        check(
+            type(allow_unlisted) is bool,
+            "group_context.allow_unlisted_members must be boolean",
+        )
+        max_messages = _parse_int(raw.get("max_messages", 12), "group_context.max_messages", 0, 50)
+        max_age = _parse_int(
+            raw.get("max_age_seconds", 1800), "group_context.max_age_seconds", 60, 86400
+        )
+        max_chars = _parse_int(
+            raw.get("max_chars_per_message", 300),
+            "group_context.max_chars_per_message",
+            50,
+            1000,
+        )
+        return cls(
+            enabled=enabled,
+            max_messages=max_messages,
+            max_age_seconds=max_age,
+            max_chars_per_message=max_chars,
+            allow_unlisted_members=allow_unlisted,
+        )
+
+
+@dataclass(frozen=True)
+class ReplyOptions:
+    """Native WeChat reply ergonomics (quoted replies, group @mentions, 1:1 typing status)."""
+
+    quote_in_groups: bool = True
+    quote_in_dm: bool = False
+    mention_sender_in_groups: bool = True
+    typing_indicator: bool = True
+
+    @classmethod
+    def parse(cls, raw):
+        raw = _thaw(raw)
+        check(
+            type(raw) is dict
+            and raw.keys()
+            <= {
+                "quote_in_groups",
+                "quote_in_dm",
+                "mention_sender_in_groups",
+                "typing_indicator",
+            },
+            "invalid reply configuration",
+        )
+        quote_in_groups = raw.get("quote_in_groups", True)
+        quote_in_dm = raw.get("quote_in_dm", False)
+        mention_sender = raw.get("mention_sender_in_groups", True)
+        typing_indicator = raw.get("typing_indicator", True)
+        check(
+            type(quote_in_groups) is bool
+            and type(quote_in_dm) is bool
+            and type(mention_sender) is bool
+            and type(typing_indicator) is bool,
+            "reply options must be boolean",
+        )
+        return cls(
+            quote_in_groups=quote_in_groups,
+            quote_in_dm=quote_in_dm,
+            mention_sender_in_groups=mention_sender,
+            typing_indicator=typing_indicator,
+        )
+
+
+@dataclass(frozen=True)
 class MediaOptions:
     receive: tuple[str, ...] = ()
     send: tuple[str, ...] = ()
@@ -266,6 +382,11 @@ class Settings:
     max_age_seconds: int = 300
     media: MediaOptions = field(default_factory=MediaOptions)
     proactive: ProactiveOptions = field(default_factory=ProactiveOptions)
+    friends: tuple[str, ...] = ()
+    friend_policy: FriendPolicyOptions = field(default_factory=FriendPolicyOptions)
+    group_context: GroupContextOptions = field(default_factory=GroupContextOptions)
+    reply: ReplyOptions = field(default_factory=ReplyOptions)
+    max_concurrent_turns: int = 4
     token_value: str | None = field(default=None, repr=False)
     outbox: Path | None = None
 
@@ -274,11 +395,20 @@ class Settings:
         directory = Path(directory)
         private_dir(directory)
         required = {"account", "owner", "url"}
+        optional = {
+            "groups",
+            "poll_seconds",
+            "max_age_seconds",
+            "media",
+            "proactive",
+            "friends",
+            "friend_policy",
+            "group_context",
+            "reply",
+            "max_concurrent_turns",
+        }
         check(
-            type(raw) is dict
-            and required
-            <= raw.keys()
-            <= required | {"groups", "poll_seconds", "max_age_seconds", "media", "proactive"},
+            type(raw) is dict and required <= raw.keys() <= required | optional,
             "missing or unknown configuration fields",
         )
         data = dict(raw)
@@ -287,8 +417,23 @@ class Settings:
         data["max_age_seconds"] = _parse_int(
             data.get("max_age_seconds", 300), "max_age_seconds", 1, 3600
         )
+        data["max_concurrent_turns"] = _parse_int(
+            data.get("max_concurrent_turns", 4), "max_concurrent_turns", 1, 16
+        )
         data["media"] = MediaOptions.parse(data.get("media", {}))
         data["proactive"] = ProactiveOptions.parse(data.get("proactive", {}))
+        raw_friends = _thaw(data.get("friends", []))
+        check(
+            type(raw_friends) is list
+            and len(raw_friends) <= 100
+            and all(identifier(f) for f in raw_friends)
+            and len(set(raw_friends)) == len(raw_friends),
+            "friends require exact unique contact IDs",
+        )
+        data["friends"] = tuple(raw_friends)
+        data["friend_policy"] = FriendPolicyOptions.parse(data.get("friend_policy", {}))
+        data["group_context"] = GroupContextOptions.parse(data.get("group_context", {}))
+        data["reply"] = ReplyOptions.parse(data.get("reply", {}))
         cfg = cls(
             directory,
             **data,
@@ -297,6 +442,7 @@ class Settings:
         )
         endpoint(cfg.url)
         check(identifier(cfg.account) and identifier(cfg.owner), "invalid account or owner ID")
+        check(cfg.owner not in cfg.friends, "owner must not be listed in friends")
         check(type(cfg.groups) is dict and len(cfg.groups) <= 100, "invalid groups")
         for room, members in cfg.groups.items():
             check(
@@ -319,6 +465,8 @@ class Settings:
         directory=None,
         groups_override=None,
         proactive_override=None,
+        friends_override=None,
+        friend_policy_override=None,
     ):
         extra = getattr(platform_settings, "extra", None) or {}
         check(isinstance(extra, Mapping), "invalid platform extra configuration")
@@ -336,6 +484,18 @@ class Settings:
             if proactive_override is not None
             else read_sdk_setting(services, "proactive", extra, {})
         )
+        friends_cfg = (
+            _thaw(friends_override)
+            if friends_override is not None
+            else read_sdk_setting(services, "friends", extra, [])
+        )
+        friend_policy_cfg = (
+            _thaw(friend_policy_override)
+            if friend_policy_override is not None
+            else read_sdk_setting(services, "friend_policy", extra, {})
+        )
+        group_context_cfg = read_sdk_setting(services, "group_context", extra, {})
+        reply_cfg = read_sdk_setting(services, "reply", extra, {})
         raw = {
             "url": url,
             "account": account,
@@ -343,7 +503,14 @@ class Settings:
             "groups": groups,
             "media": media_cfg,
             "proactive": proactive_cfg,
+            "friends": friends_cfg,
+            "friend_policy": friend_policy_cfg,
+            "group_context": group_context_cfg,
+            "reply": reply_cfg,
         }
+        max_conc = read_sdk_setting(services, "max_concurrent_turns", extra, None)
+        if max_conc is not None:
+            raw["max_concurrent_turns"] = max_conc
         env_poll = _secret(services, ENV_POLL_SECONDS).strip()
         if env_poll:
             raw["poll_seconds"] = env_poll

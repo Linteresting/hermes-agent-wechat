@@ -23,6 +23,7 @@ from .config import (
     ENV_TOKEN,
     ENV_URL,
     BridgeError,
+    FriendPolicyOptions,
     ProactiveOptions,
     Settings,
     check,
@@ -68,11 +69,17 @@ def seed_platform(services: Services) -> dict[str, object]:
     if not (account and owner and token):
         return {}
     url = _secret(services, ENV_URL).strip() or DEFAULT_URL
+    friends = services.settings.get("friends")
+    allow_from = [owner]
+    if isinstance(friends, (list, tuple)):
+        for friend in friends:
+            if isinstance(friend, str) and friend not in allow_from:
+                allow_from.append(friend)
     seed: dict[str, object] = {
         "url": url,
         "account": account,
         "owner": owner,
-        "allow_from": [owner],
+        "allow_from": allow_from,
     }
     groups = services.settings.get("groups")
     if isinstance(groups, Mapping):
@@ -184,6 +191,23 @@ def edit_lock(directory: Path):
         yield
     finally:
         os.close(fd)
+
+
+def check_friends(api: Native, own: str) -> None:
+    for friend in api.cfg.friends:
+        check(
+            friend != own and friend != api.cfg.owner,
+            "friend ID must be a distinct contact (not self or owner)",
+        )
+        thread = api.thread(friend)
+        check(
+            thread
+            and thread.get("peerId") == thread.get("id") == friend
+            and thread.get("accountId") == api.cfg.account
+            and thread.get("kind") == "direct"
+            and not thread.get("deleted"),
+            "configured friend direct thread not found",
+        )
 
 
 def check_groups(api: Native, own: str) -> None:
@@ -303,8 +327,8 @@ def interactive_setup(ctx: CliContext) -> None:
         services.secrets.set(ENV_TOKEN, token)
         ctx.echo("Saved credentials to Hermes profile secrets (.env).", style="success")
         ctx.echo(
-            "Recommended config.yaml defaults: set platforms.wechat_native.typing_indicator: false, "
-            "gateway_restart_notification: false, and platform_toolsets.wechat_native: [no_mcp].",
+            "Recommended config.yaml defaults: set gateway_restart_notification: false "
+            "and platform_toolsets.wechat_native: [no_mcp] (1:1 typing_indicator is supported).",
             style="info",
         )
         ctx.echo(
@@ -419,6 +443,7 @@ def cmd_doctor(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
             and not thread.get("deleted"),
             "owner's direct thread not found",
         )
+        check_friends(api, own)
         check_groups(api, own)
         check_library(cfg)
         info = summary(cfg.directory / "state.db", scope=(cfg.account, own, cfg.owner))
@@ -427,8 +452,9 @@ def cmd_doctor(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
             api.page(info["cursor"])
         pro = "enabled" if cfg.proactive.enabled else "disabled"
         return CliResult(
-            f"Native online, scoped token, owner verified, {len(cfg.groups)} group(s) verified, "
-            f"proactive owner delivery {pro}, newest cursor {newest}. No send attempted.",
+            f"Native online, scoped token, owner verified, {len(cfg.friends)} friend(s) verified, "
+            f"{len(cfg.groups)} group(s) verified, proactive owner delivery {pro}, "
+            f"concurrency={cfg.max_concurrent_turns}, newest cursor {newest}. No send attempted.",
             status=0,
         )
 
@@ -462,6 +488,76 @@ def cmd_groups(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
             lines.append(
                 "Saved to plugin settings (plugins.entries.wechat-native.settings.groups). "
                 "Restart the Hermes gateway to apply."
+            )
+        else:
+            lines.append("Dry run. Use --apply to write.")
+        return CliResult("\n".join(lines), status=0)
+
+    return _run_guarded(_run)
+
+
+def cmd_friends(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
+    def _run() -> CliResult:
+        services = ctx.services
+        ps = _platform_settings(services)
+        clear = bool(values.get("clear"))
+        raw_friends = values.get("friend")
+        allow_media = bool(values.get("allow_media"))
+        no_media = bool(values.get("no_media"))
+        max_hour = values.get("max_per_hour")
+        max_day = values.get("max_per_day")
+        apply_changes = bool(values.get("apply"))
+        check(not (clear and raw_friends), "use either --friend or --clear, not both")
+        check(not (allow_media and no_media), "use either --allow-media or --no-media, not both")
+
+        current_cfg = Settings.from_sdk(services, ps)
+        existing_friends = list(current_cfg.friends)
+        if clear:
+            new_friends: list[str] = []
+        elif raw_friends:
+            new_friends = list(raw_friends)
+        else:
+            new_friends = existing_friends
+
+        current_policy = current_cfg.friend_policy
+        policy_raw = {
+            "allow_media": True
+            if allow_media
+            else (False if no_media else current_policy.allow_media),
+            "max_per_hour": current_policy.max_per_hour if max_hour is None else max_hour,
+            "max_per_day": current_policy.max_per_day if max_day is None else max_day,
+        }
+        parsed_policy = FriendPolicyOptions.parse(policy_raw)
+        candidate = Settings.from_sdk(
+            services,
+            ps,
+            friends_override=new_friends,
+            friend_policy_override=policy_raw,
+        )
+        if candidate.friends and (raw_friends or not clear):
+            api = Native(candidate)
+            api.permissions()
+            check_friends(api, api.identity())
+        lines = [
+            f"Friend DM allowlist: {len(existing_friends)} -> {len(candidate.friends)} friend(s); "
+            f"allow_media={parsed_policy.allow_media}, "
+            f"max_per_hour={parsed_policy.max_per_hour}, "
+            f"max_per_day={parsed_policy.max_per_day}."
+        ]
+        if apply_changes:
+            with edit_lock(candidate.directory):
+                services.settings.set("friends", new_friends)
+                services.settings.set(
+                    "friend_policy",
+                    {
+                        "allow_media": parsed_policy.allow_media,
+                        "max_per_hour": parsed_policy.max_per_hour,
+                        "max_per_day": parsed_policy.max_per_day,
+                    },
+                )
+            lines.append(
+                "Saved to plugin settings (plugins.entries.wechat-native.settings.friends / "
+                "friend_policy). Restart the Hermes gateway to apply."
             )
         else:
             lines.append("Dry run. Use --apply to write.")
