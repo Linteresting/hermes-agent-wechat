@@ -45,7 +45,16 @@ class Native:
         self._token = cfg.token()
 
     def request(
-        self, path, *, body=None, key=None, missing=False, status=False, upload=None, limit=None
+        self,
+        path,
+        *,
+        body=None,
+        key=None,
+        missing=False,
+        status=False,
+        upload=None,
+        limit=None,
+        method=None,
     ):
         conn = http.client.HTTPConnection(self.host, self.port, timeout=6)
         headers = {"Authorization": "Bearer " + self._token, "Accept": "application/json"}
@@ -57,9 +66,10 @@ class Native:
         elif body is not None:
             headers["Content-Type"] = "application/json"
             payload = json.dumps(body, ensure_ascii=False).encode()
+        verb = method or ("POST" if payload else "GET")
         try:
             conn.request(
-                "POST" if payload else "GET",
+                verb,
                 "/v1/status" if status else self.base + path,
                 payload,
                 headers,
@@ -73,7 +83,10 @@ class Native:
                 )
             if r.status in (502, 503, 504) and payload is None:
                 raise TransientNativeError(f"Native temporarily unavailable (HTTP {r.status})")
-            expected = 201 if upload else (202 if payload else 200)
+            if verb == "PUT":
+                expected = 200
+            else:
+                expected = 201 if upload else (202 if payload else 200)
             check(r.status == expected, f"Native HTTP {r.status}")
             if limit is not None:
                 check(r.length is None or r.length <= limit, "media exceeds byte limit")
@@ -239,8 +252,30 @@ class Native:
     def thread(self, chat):
         return self.request("/threads/" + segment(chat), missing=True)
 
-    def send(self, chat, text, key):
-        return self.request("/sends", body={"threadId": chat, "text": text}, key=key)
+    def send(self, chat, text, key, *, quote=None, mentions=None):
+        body = {"threadId": chat, "text": text}
+        if quote is not None:
+            body["quote"] = quote
+        if mentions is not None:
+            body["mentions"] = mentions
+        return self.request("/sends", body=body, key=key)
+
+    def typing(self, chat, active, *, mode="typing"):
+        """Best-effort 1:1 typing indicator (PUT /threads/{id}/typing). Never raises."""
+        if not isinstance(chat, str) or not chat or chat.endswith("@chatroom"):
+            return False
+        body = {"active": bool(active)}
+        if active:
+            body["mode"] = mode if mode in ("typing", "recording") else "typing"
+        try:
+            res = self.request(
+                "/threads/" + segment(chat) + "/typing",
+                body=body,
+                method="PUT",
+            )
+            return bool(res.get("delivered"))
+        except BridgeError:
+            return False
 
     def receipt(self, key):
         return self.request("/sends/by-idempotency-key?key=" + segment(key), missing=True)

@@ -74,8 +74,8 @@ class Fixture:
             kind="group" if chat.endswith("@chatroom") else "direct",
         )
 
-    def send(self, chat, text, key):
-        self.sent.append((chat, text, key))
+    def send(self, chat, text, key, *, quote=None, mentions=None):
+        self.sent.append((chat, text, key, quote, mentions))
         if self.timeout:
             raise BridgeError("timeout")
         return self.result
@@ -388,6 +388,238 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(seen[0].quote_is_own)
         self.assertEqual(seen[0].quote_server_id, "77")
 
+    async def test_group_context_buffer_recall_eviction_and_valid_recheck(self):
+        msgs = {
+            "g1": dict(
+                id="g1",
+                accountId="test",
+                senderId="bob",
+                senderName="Bob",
+                threadId="room@chatroom",
+                body="first update",
+                direction="incoming",
+                type=1,
+            ),
+            "g2": dict(
+                id="g2",
+                accountId="test",
+                senderId="bob",
+                senderName="Bob",
+                threadId="room@chatroom",
+                body="recalled secret",
+                direction="incoming",
+                type=1,
+            ),
+            "g3": dict(
+                id="g3",
+                accountId="test",
+                senderId="stranger",
+                senderName="Stranger",
+                threadId="room@chatroom",
+                body="unlisted noise",
+                direction="incoming",
+                type=1,
+            ),
+            "g4": dict(
+                id="g4",
+                accountId="test",
+                senderId="bob",
+                senderName="Bob",
+                threadId="room@chatroom",
+                body="@robot summarize please",
+                direction="incoming",
+                type=1,
+                serverId="9004",
+                mentions={"state": "known", "self": True, "all": False, "userIds": ["robot"]},
+            ),
+        }
+        self.api.message = lambda mid: msgs.get(mid)
+        self.api.result = dict(
+            id="send_g",
+            accountId="test",
+            destination="room@chatroom",
+            state="accepted",
+            serverId="9991",
+        )
+        recall_ev = {
+            "kind": "message.recalled",
+            "cursor": "3",
+            "createdAt": datetime.now(timezone.utc).isoformat(),
+            "data": {"messageId": "g2", "threadId": "room@chatroom"},
+        }
+        self.api.events = [
+            event(mid="g1", pos="1", chat="room@chatroom"),
+            event(mid="g2", pos="2", chat="room@chatroom"),
+            recall_ev,
+            event(mid="g3", pos="4", chat="room@chatroom"),
+            event(mid="g4", pos="5", chat="room@chatroom"),
+        ]
+        seen = []
+
+        async def dispatch(turn):
+            seen.append(turn)
+            ok = await self.engine.reply(turn, "group summary")
+            self.assertTrue(ok)
+
+        await self.engine.process(dispatch)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].group_context, ("[Bob] first update",))
+        # Group reply sends native quote + @mention of trigger sender
+        self.assertEqual(len(self.api.sent), 1)
+        chat, text, _, quote, mentions = self.api.sent[0]
+        self.assertEqual(chat, "room@chatroom")
+        self.assertEqual(text, "group summary")
+        self.assertEqual(quote, {"messageId": "g4", "serverId": "9004"})
+        self.assertEqual(mentions, {"userIds": ["bob"]})
+
+    async def test_friends_allowlist_quota_and_media_restriction(self):
+        self.db.close()
+        friends_dir = self.root / "friends"
+        friends_dir.mkdir(mode=0o700, exist_ok=True)
+        self.cfg = Settings.from_mapping(
+            friends_dir,
+            {
+                "url": "http://127.0.0.1:6174",
+                "account": "test",
+                "owner": "owner",
+                "friends": ["alice"],
+                "friend_policy": {"allow_media": False, "max_per_hour": 1, "max_per_day": 5},
+                "media": {"receive": ["image"], "send": ["voice"]},
+            },
+            token="synthetic-token",
+        )
+        self.api.events = []
+        await self.start()
+        msgs = {
+            "f_img": dict(
+                id="f_img",
+                accountId="test",
+                senderId="alice",
+                threadId="alice",
+                direction="incoming",
+                type=3,
+                media={"assetId": "a1"},
+            ),
+            "f1": dict(
+                id="f1",
+                accountId="test",
+                senderId="alice",
+                threadId="alice",
+                body="hello from friend",
+                direction="incoming",
+                type=1,
+            ),
+            "f2": dict(
+                id="f2",
+                accountId="test",
+                senderId="alice",
+                threadId="alice",
+                body="second within same hour",
+                direction="incoming",
+                type=1,
+            ),
+        }
+        self.api.message = lambda mid: msgs.get(mid)
+        self.api.result = dict(
+            id="sf1", accountId="test", destination="alice", state="accepted", serverId="7001"
+        )
+        self.api.events = [
+            event(mid="f_img", pos="1", chat="alice"),
+            event(mid="f1", pos="2", chat="alice"),
+            event(mid="f2", pos="3", chat="alice"),
+        ]
+        seen = []
+
+        async def dispatch(turn):
+            seen.append(turn)
+            await self.engine.reply(turn, "hi alice")
+
+        await self.engine.process(dispatch)
+        # Image ignored (allow_media=False), f1 accepted, f2 blocked by hourly quota=1
+        self.assertEqual([t.mid for t in seen], ["f1"])
+        self.assertEqual(seen[0].role, "friend")
+        # DM does not attach quote or mentions by default
+        self.assertEqual(self.api.sent[0][3], None)
+        self.assertEqual(self.api.sent[0][4], None)
+
+    async def test_per_chat_serial_and_cross_chat_concurrent(self):
+        self.db.close()
+        conc_dir = self.root / "conc"
+        conc_dir.mkdir(mode=0o700, exist_ok=True)
+        self.cfg = Settings.from_mapping(
+            conc_dir,
+            {
+                "url": "http://127.0.0.1:6174",
+                "account": "test",
+                "owner": "owner",
+                "friends": ["alice"],
+                "max_concurrent_turns": 4,
+            },
+            token="synthetic-token",
+        )
+        self.api.events = []
+        await self.start()
+        msgs = {
+            "o1": dict(
+                id="o1",
+                accountId="test",
+                senderId="owner",
+                threadId="owner",
+                body="owner 1",
+                direction="incoming",
+                type=1,
+            ),
+            "o2": dict(
+                id="o2",
+                accountId="test",
+                senderId="owner",
+                threadId="owner",
+                body="owner 2",
+                direction="incoming",
+                type=1,
+            ),
+            "a1": dict(
+                id="a1",
+                accountId="test",
+                senderId="alice",
+                threadId="alice",
+                body="alice 1",
+                direction="incoming",
+                type=1,
+            ),
+        }
+        self.api.message = lambda mid: msgs.get(mid)
+        self.api.events = [
+            event(mid="o1", pos="1", chat="owner"),
+            event(mid="o2", pos="2", chat="owner"),
+            event(mid="a1", pos="3", chat="alice"),
+        ]
+        owner_active = 0
+        owner_overlap = False
+        o1_started = asyncio.Event()
+        a1_started = asyncio.Event()
+        cross_overlap = False
+
+        async def dispatch(turn):
+            nonlocal owner_active, owner_overlap, cross_overlap
+            if turn.chat == "owner":
+                owner_active += 1
+                if owner_active > 1:
+                    owner_overlap = True
+                if turn.mid == "o1":
+                    o1_started.set()
+                    await asyncio.wait_for(a1_started.wait(), timeout=2.0)
+                    cross_overlap = True
+                await asyncio.sleep(0.02)
+                owner_active -= 1
+            else:
+                await asyncio.wait_for(o1_started.wait(), timeout=2.0)
+                a1_started.set()
+
+        await self.engine.process(dispatch)
+        self.assertTrue(cross_overlap)
+        self.assertFalse(owner_overlap)
+
 
 class ValidationTests(unittest.TestCase):
     def test_endpoint(self):
@@ -413,6 +645,33 @@ class ValidationTests(unittest.TestCase):
             client.request = lambda path: {"items": items, "nextCursor": "1"}
             with self.assertRaises(BridgeError):
                 client.page(0)
+
+    def test_native_typing_skips_groups_and_swallows_errors(self):
+        client = Native.__new__(Native)
+        calls = []
+
+        def fake_request(path, *, body=None, method=None, **kwargs):
+            calls.append((path, body, method))
+            return {"delivered": True}
+
+        client.request = fake_request
+        self.assertFalse(client.typing("room@chatroom", True))
+        self.assertEqual(calls, [])
+        self.assertTrue(client.typing("owner", True))
+        self.assertTrue(client.typing("owner", False))
+        self.assertEqual(
+            calls,
+            [
+                ("/threads/owner/typing", {"active": True, "mode": "typing"}, "PUT"),
+                ("/threads/owner/typing", {"active": False}, "PUT"),
+            ],
+        )
+
+        def fail_request(*args, **kwargs):
+            raise BridgeError("down")
+
+        client.request = fail_request
+        self.assertFalse(client.typing("owner", True))
 
     def test_settings(self):
         with tempfile.TemporaryDirectory() as temp:
