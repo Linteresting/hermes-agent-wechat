@@ -27,8 +27,8 @@ class ComposeTests(unittest.TestCase):
         self.private = self.root / "local"
         self.private.mkdir(mode=0o700)
         self.home = self.root / "home"
-        self.state = self.home / "bridge"
         self.profile = self.home / "profile"
+        self.state = self.profile / "plugin-data" / "wechat-native"
         self.run = self.root / "runtime"
         patches = patch.multiple(
             container,
@@ -55,18 +55,22 @@ class ComposeTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         return container.prepare(Path(temp.name), lookup)
 
-    def test_configure_twice_preserves_state_and_keeps_secret_ephemeral(self):
+    def test_configure_twice_preserves_state_and_keeps_secret_out_of_disk(self):
         cfg, model = self.prepare()
         container.configure(cfg, model)
         sentinel = self.state / "state.db"
         sentinel.write_bytes(b"test ledger")
         container.configure(cfg, model)
         self.assertEqual(sentinel.read_bytes(), b"test ledger")
-        self.assertEqual((self.run / "native.token").read_text(), "synthetic-only")
-        self.assertEqual((self.run / "native.token").stat().st_mode & 0o777, 0o600)
-        for path in [self.profile / "config.yaml", self.state / "bridge.json"]:
-            self.assertNotIn("synthetic-only", path.read_text())
+        self.assertFalse((self.run / "native.token").exists())
+        self.assertNotIn("synthetic-only", (self.profile / "config.yaml").read_text())
         self.assertTrue((self.profile / "plugins/wechat-native/plugin.yaml").exists())
+        rendered = json.loads((self.profile / "config.yaml").read_text())
+        extra = rendered["platforms"]["wechat_native"]["extra"]
+        self.assertEqual(extra["owner"], "demo_contact")
+        self.assertNotIn("token", extra)
+        self.assertNotIn("token_file", extra)
+        self.assertNotIn("bridge_config", extra)
 
     def test_existing_profile_is_refused(self):
         self.profile.mkdir(mode=0o700, parents=True)
@@ -121,12 +125,13 @@ class ComposeTests(unittest.TestCase):
             "hermes_wechat/" + name
             for name in [
                 "__init__.py",
+                "adapter.py",
+                "commands.py",
+                "config.py",
                 "engine.py",
                 "ledger.py",
-                "config.py",
-                "adapter.py",
-                "native.py",
                 "media.py",
+                "native.py",
                 "plugin.yaml",
             ]
         )

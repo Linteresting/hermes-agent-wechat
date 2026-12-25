@@ -27,7 +27,8 @@ jobs:
           python -m venv "$RUNNER_TEMP/trial"
           "$RUNNER_TEMP/trial/bin/python" -m pip install dist/*.whl
           cd "$RUNNER_TEMP"
-          trial/bin/hermes-wechat --version
+          trial/bin/python -c "import hermes_wechat; assert hermes_wechat.PLATFORM == 'wechat_native'"
+          "$RUNNER_TEMP/trial/bin/python" -m pip install PyYAML
           trial/bin/python -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
   compose:
     runs-on: ubuntu-latest
@@ -48,7 +49,7 @@ jobs:
       - name: Build and check the non-root container
         run: |
           docker compose build gateway
-          docker compose -f compose.yaml run --rm --no-deps --entrypoint python gateway -c 'import os, sqlite3; assert os.getuid() != 0 and sqlite3.sqlite_version == "3.53.4"; assert len(os.listdir("/app/hermes_wechat")) == 8'
+          docker compose -f compose.yaml run --rm --no-deps --entrypoint python gateway -c 'import os, sqlite3; assert os.getuid() != 0 and sqlite3.sqlite_version == "3.53.4"; assert len(os.listdir("/app/hermes_wechat")) == 9'
 
   package:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.deleted
@@ -71,11 +72,11 @@ jobs:
           export SOURCE_DATE_EPOCH
           (cd "$work/source" && python -m build --wheel)
           python -m venv "$work/cli"
-          "$work/cli/bin/python" -m pip install "$work"/source/dist/*.whl
+          "$work/cli/bin/python" -m pip install "$work"/source/dist/*.whl PyYAML
           cd "$RUNNER_TEMP"
           "$work/cli/bin/python" -m unittest discover -s "$work/source/tests" -v
           version=$(jq -r .version "$work/assets/validation.json")
-          test "$("$work/cli/bin/hermes-wechat" --version)" = "hermes-wechat $version"
+          "$work/cli/bin/python" -c "import importlib.metadata as m; assert m.version('hermes-agent-wechat') == '$version'"
           python "$GITHUB_WORKSPACE/scripts/release.py" "$work"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

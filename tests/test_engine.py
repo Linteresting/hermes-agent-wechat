@@ -1,5 +1,4 @@
 import asyncio
-import json
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -83,10 +82,10 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         self.cfg = Settings(
             self.root,
             "http://127.0.0.1:6174",
-            self.root / "token",
             "test",
             "owner",
             {"room@chatroom": ["bob"]},
+            token_value="synthetic-token",
         )
         self.api = Fixture()
         self.calls = []
@@ -109,7 +108,7 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
     async def test_first_connection_skips_history(self):
         self.db.close()
         self.cfg = Settings(
-            self.root / "fresh", self.cfg.url, self.cfg.token_file, "test", "owner", {}
+            self.root / "fresh", self.cfg.url, "test", "owner", {}, token_value="synthetic-token"
         )
         self.cfg.directory.mkdir(mode=0o700)
         await self.start()
@@ -346,25 +345,27 @@ class ValidationTests(unittest.TestCase):
 
     def test_settings(self):
         with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / "bridge.json"
+            root = Path(temp)
             good = dict(
                 url="http://127.0.0.1:6174",
                 account="test",
                 owner="owner",
-                token_file=str(Path(temp) / "token"),
             )
-            path.write_text(json.dumps(good))
-            path.chmod(0o644)
+            root.chmod(0o755)
             with self.assertRaises(BridgeError):
-                Settings.load(path)
-            path.chmod(0o600)
-            self.assertEqual(Settings.load(path).groups, {})
+                Settings.from_mapping(root, good, token="synthetic")
+            root.chmod(0o700)
+            cfg = Settings.from_mapping(root, good, token="synthetic")
+            self.assertEqual(cfg.groups, {})
+            self.assertEqual(cfg.token(), "synthetic")
             for changes in [
                 dict(owner="*"),
                 dict(groups={"room@chatroom": ["*"]}),
                 dict(acl=[]),
                 dict(poll_seconds=False),
+                dict(token_file="/tmp/nope"),
             ]:
-                path.write_text(json.dumps({**good, **changes}))
                 with self.assertRaises(BridgeError):
-                    Settings.load(path)
+                    Settings.from_mapping(root, {**good, **changes}, token="synthetic")
+            with self.assertRaises(BridgeError):
+                Settings.from_mapping(root, good, token="bad token!").token()

@@ -21,6 +21,6 @@
 
 - Python 3.11 和 3.14 检查、安装测试、Compose 校验和镜像构建都通过后才打包。发布用的 wheel 会再做一次独立安装测试。只有最后的发布任务持有仓库写权限，使用当次运行的 GitHub 令牌。
 - `pyproject.toml` 中的版本为起点。从最近修改版本行的提交开始，沿 `main` 第一父提交链计数。起点 `0.2.0a2` 对应 `v0.2.0-alpha.2`，下一个提交是 `v0.2.0-alpha.3`。合并提交计一次，单次推送多个提交或检查失败可能跳号。重跑同一提交不会产生新编号。
-- 切换阶段或版本系列时，同步修改 `pyproject.toml`、`hermes_wechat/plugin.yaml`、`hermes_wechat/cli.py` 和 README 中的版本及阶段说明。选择未使用的新起点。`a`、`b`、`rc` 分别发布为 alpha、beta、rc 预发布。显式改为 `1.0.0` 等正式版本后才发布正式版，后续递增补丁号。
+- 切换阶段或版本系列时，同步修改 `pyproject.toml`、`hermes_wechat/plugin.yaml`、`catalog/wechat-native.yaml` 和 README 中的版本及阶段说明。选择未使用的新起点。`a`、`b`、`rc` 分别发布为 alpha、beta、rc 预发布。显式改为 `1.0.0` 等正式版本后才发布正式版，后续递增补丁号。
 - 工作流只在打包副本中写入计算后的版本。Git 标签指向原始提交，仓库和 GitHub 默认的 Source code 下载保留起点版本。部署请选带版本号的 `-source.zip` 或 wheel，附带 `validation.json` 和 `SHA256SUMS`。将四个附件放在同一目录，执行 `sha256sum -c SHA256SUMS`。
 - 上传并核对四个附件后才公开草稿。若上传中断，可在 Actions 中重跑失败的任务。已发布的同一提交会跳过，标签冲突或非本工作流的草稿会阻止发布。不要移动已发布的标签。

@@ -2,6 +2,7 @@
 
 import json
 import os
+import shutil
 import signal
 import socket
 import sqlite3
@@ -110,9 +111,6 @@ def check_simulator(root, stack):
         ),
     )
     token = grant["token"]
-    token_file = root / "trial.token"
-    token_file.write_text(token)
-    token_file.chmod(0o600)
     endpoint, calls = stack.enter_context(model_server())
     for room in rooms:
         control("inbound", peer=room, sender="sim_mei", body="history")
@@ -125,7 +123,13 @@ def check_simulator(root, stack):
     time.sleep(1)
     home = root / "profile"
     home.mkdir(mode=0o700)
-    (home / "config.yaml").write_text(
+    plugin_src = Path(
+        os.environ.get("HAW_PLUGIN_DIR", Path(__file__).resolve().parents[1] / "hermes_wechat")
+    )
+    plugin_dest = home / "plugins" / "wechat-native"
+    shutil.copytree(plugin_src, plugin_dest)
+    config = home / "config.yaml"
+    config.write_text(
         json.dumps(
             {
                 "model": {
@@ -139,12 +143,38 @@ def check_simulator(root, stack):
                 "auxiliary": {"title_generation": {"enabled": False}},
                 "compression": {"enabled": False},
                 "memory": {"memory_enabled": False, "user_profile_enabled": False},
+                "plugins": {"enabled": ["wechat-native"]},
+                "platform_toolsets": {"wechat_native": ["no_mcp"]},
+                "platforms": {
+                    "wechat_native": {
+                        "enabled": True,
+                        "typing_indicator": False,
+                        "gateway_restart_notification": False,
+                        "extra": {
+                            "url": hub["endpoint"],
+                            "account": "personal",
+                            "owner": "sim_mei",
+                            "groups": {one: ["sim_mei", "sim_daniel"], two: ["sim_mei"]},
+                        },
+                    }
+                },
             }
         )
     )
+    env = dict(
+        HOME=str(root),
+        HERMES_HOME=str(home),
+        LANG="C.UTF-8",
+        PATH=os.defpath,
+        OPENAI_API_KEY="synthetic",
+        WECHAT_NATIVE_TOKEN=token,
+        HERMES_GATEWAY_LOCK_DIR=str(root / "locks"),
+        HERMES_GATEWAY_MAX_STARTS="0",
+        PYTHONDONTWRITEBYTECODE="1",
+    )
 
     def cli(*args):
-        subprocess.run([os.environ["HAW_CLI"], "--home", str(home), *args], check=True)
+        subprocess.run([os.environ["HERMES_BIN"], "wechat-native", *args], env=env, check=True)
 
     # Search is explicit and must not reveal snippets from the thread list.
     for option, term, entry in [
@@ -153,70 +183,30 @@ def check_simulator(root, stack):
         (["--room", one], "Mei", "sim_mei"),
     ]:
         cmd = [
-            os.environ["HAW_CLI"],
-            "--home",
-            str(home),
+            os.environ["HERMES_BIN"],
+            "wechat-native",
             "lookup",
-            "--account",
-            "personal",
-            "--token-file",
-            str(token_file),
-            "--url",
-            hub["endpoint"],
             "--search",
             term,
             *option,
         ]
-        found = json.loads(subprocess.check_output(cmd))
+        found = json.loads(subprocess.check_output(cmd, env=env))
         assert entry in [r["id"] for r in found["matches"]], (option, found)
         assert all(set(row) == {"name", "id"} for row in found["matches"])
     print("Lookup passed for direct, group and member")
-    config = home / "config.yaml"
-    before = config.read_bytes()
-    cli(
-        "init",
-        "--account",
-        "personal",
-        "--owner",
-        "sim_mei",
-        "--url",
-        hub["endpoint"],
-        "--token-file",
-        str(token_file),
-        "--group",
-        one + "=sim_mei,sim_daniel",
-        "--group",
-        two + "=sim_mei",
-    )
     if media:
         from media_smoke import configure, exercise
 
         configure(home, endpoint)
-        before = config.read_bytes()
     cli("doctor")
-    group_config = home / "wechat-native/bridge.json"
-    saved = group_config.read_bytes()
+    saved = config.read_bytes()
     cli("groups", "--clear")
-    assert group_config.read_bytes() == saved
+    assert config.read_bytes() == saved
     cli("groups", "--clear", "--apply")
-    assert not json.loads(group_config.read_bytes())["groups"]
     cli("groups", "--group", one + "=sim_mei,sim_daniel", "--group", two + "=sim_mei", "--apply")
-    cli("install")
-    assert config.read_bytes() == before and not (home / "plugins/wechat-native").exists()
-    cli("install", "--apply")
     cli("doctor")
-    state = home / "wechat-native/state.db"
+    state = home / "plugin-data" / "wechat-native" / "state.db"
     log = Path(os.environ.get("TEST_LOG_DIR", root)) / "gateway.log"
-    env = dict(
-        HOME=str(root),
-        HERMES_HOME=str(home),
-        LANG="C.UTF-8",
-        PATH=os.defpath,
-        OPENAI_API_KEY="synthetic",
-        HERMES_GATEWAY_LOCK_DIR=str(root / "locks"),
-        HERMES_GATEWAY_MAX_STARTS="0",
-        PYTHONDONTWRITEBYTECODE="1",
-    )
 
     def status():
         if not state.exists():
@@ -309,48 +299,7 @@ def check_simulator(root, stack):
             assert "trial-first" not in raw
     cli("doctor")
     cli("status")
-
-    def profile_data():
-        python = Path(os.environ["HAW_CLI"]).with_name("python")
-        return json.loads(
-            subprocess.check_output(
-                [
-                    str(python),
-                    "-I",
-                    "-c",
-                    "import json,sys,yaml;print(json.dumps(yaml.safe_load(open(sys.argv[1])),default=str))",
-                    str(config),
-                ]
-            )
-        )
-
-    # Hermes may enrich the profile. Require the exact post-start settings minus our entries.
-    migrated = profile_data()
-    del migrated["platforms"]["wechat_native"]
-    del migrated["platform_toolsets"]["wechat_native"]
-    migrated["plugins"]["enabled"].remove("wechat-native")
-    if not migrated["plugins"]["enabled"]:
-        del migrated["plugins"]["enabled"]
-    for section in ("plugins", "platforms", "platform_toolsets"):
-        if not migrated[section]:
-            del migrated[section]
-    start_config = json.loads(before)
-    print(
-        "Hermes changed keys",
-        sorted(
-            k for k in set(start_config) | set(migrated) if start_config.get(k) != migrated.get(k)
-        ),
-        flush=True,
-    )
-    cli("uninstall", "--apply")
-    assert not (home / "plugins/wechat-native").exists() and state.exists()
-    assert profile_data() == migrated
-    clean = config.read_bytes()
-    cli("install", "--apply")
-    cli("doctor")
-    cli("uninstall", "--apply")
-    assert config.read_bytes() == clean
-    print("PASS: clean CLI, stock Gateway + Native, two cycles, group fixtures:", extended)
+    print("PASS: native plugin, stock Gateway + Native, two cycles, group fixtures:", extended)
 
 
 if __name__ == "__main__":

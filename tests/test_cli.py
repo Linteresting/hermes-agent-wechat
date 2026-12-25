@@ -1,161 +1,183 @@
+"""Offline checks for native Hermes registration, config hooks, and CLI subcommands."""
+
+import argparse
+import json
+import os
+import sys
+import types
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import yaml
 
-from hermes_wechat.cli import FILES, edit_lock, main
+from hermes_wechat.commands import (
+    apply_yaml_config,
+    check_requirements,
+    config_connected,
+    edit_lock,
+    env_enablement,
+    is_connected,
+    run_cli,
+    setup_cli,
+    validate_config,
+)
+from hermes_wechat.config import (
+    ENV_ACCOUNT,
+    ENV_OWNER,
+    ENV_TOKEN,
+    ENV_URL,
+    BridgeError,
+    parse_groups,
+)
 
 
-class InstallTests(unittest.TestCase):
+class NativeCommandsTests(unittest.TestCase):
     def setUp(self):
         self.temp = TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.home = Path(self.temp.name)
+        self.home = Path(self.temp.name) / "profile"
+        self.home.mkdir(mode=0o700)
+        self.state = self.home / "plugin-data" / "wechat-native"
+        self.state.mkdir(mode=0o700, parents=True)
         self.config = self.home / "config.yaml"
-        self.original = (
-            b"# local comment\nmodel:\n  default: fixture\nplugins:\n  enabled: [other]\n"
+        self.config.write_text(
+            yaml.safe_dump(
+                {
+                    "model": {"default": "fixture"},
+                    "platforms": {
+                        "wechat_native": {
+                            "enabled": True,
+                            "extra": {
+                                "url": "http://127.0.0.1:6174",
+                                "account": "demo",
+                                "owner": "owner",
+                                "groups": {"one@chatroom": ["bob"]},
+                            },
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
         )
-        self.config.write_bytes(self.original)
-        self.dest = self.home / "plugins/wechat-native"
-        self.state = self.home / "wechat-native"
-        self.token = self.home / "auth"
-        self.token.write_text("synthetic")
-        self.token.chmod(0o600)
-        self.init_args = [
-            "init",
-            "--account",
-            "demo",
-            "--owner",
-            "owner",
-            "--token-file",
-            str(self.token),
-        ]
-        self.call(*self.init_args)
+        fake_yaml = types.ModuleType("hermes_yaml")
+        fake_yaml.safe_load = yaml.safe_load
+        fake_yaml.safe_dump = yaml.safe_dump
+        self._modules = patch.dict(sys.modules, {"hermes_yaml": fake_yaml})
+        self._modules.start()
+        self.addCleanup(self._modules.stop)
+        self._env = patch.dict(
+            os.environ,
+            {
+                ENV_URL: "http://127.0.0.1:6174",
+                ENV_ACCOUNT: "demo",
+                ENV_OWNER: "owner",
+                ENV_TOKEN: "synthetic",
+            },
+            clear=False,
+        )
+        self._env.start()
+        self.addCleanup(self._env.stop)
 
-    def call(self, *args, expected=0):
+    def call(self, *argv, expected=0):
+        parser = argparse.ArgumentParser(prog="hermes wechat-native")
+        setup_cli(parser)
+        args = parser.parse_args(list(argv))
         out = StringIO()
         with redirect_stderr(out), redirect_stdout(out):
-            result = main(["--home", str(self.home), *args])
+            result = run_cli(args, home=self.home, state_dir=self.state)
         self.assertNotIn("synthetic", out.getvalue())
         self.assertEqual(result, expected, out.getvalue())
         return out.getvalue()
 
-    def test_init_refuses_overwrite(self):
-        self.call(*self.init_args, expected=1)
-        self.assertNotIn("synthetic", (self.state / "bridge.json").read_text())
-
-    def test_preview_install_and_uninstall(self):
-        self.call("install")
-        self.assertFalse(self.dest.exists())
-        self.assertEqual(self.config.read_bytes(), self.original)
-        self.call("install", "--apply")
-        self.assertEqual({x.name for x in self.dest.iterdir()}, set(FILES))
-        self.assertEqual(
-            yaml.safe_load(self.config.read_bytes())["plugins"]["enabled"],
-            ["other", "wechat-native"],
-        )
-        self.call("install", "--apply", expected=1)
-        self.call("uninstall")
-        self.assertTrue(self.dest.exists())
-        self.call("uninstall", "--apply")
-        self.assertFalse(self.dest.exists())
-        self.assertEqual(self.config.read_bytes(), self.original)
-        self.assertTrue((self.state / "bridge.json").is_file())
-
-    def test_unrelated_config_edit_preserved(self):
-        self.call("install", "--apply")
-        with self.config.open("a") as stream:
-            stream.write("other_setting: 5\n")
-        self.call("uninstall", "--apply")
-        self.assertEqual(yaml.safe_load(self.config.read_bytes())["other_setting"], 5)
-
-    def test_format_only_migration_restores_exact_original(self):
-        self.call("install", "--apply")
-        with self.config.open("a") as f:
-            f.write("\n")
-        self.call("uninstall", "--apply")
-        self.assertEqual(self.config.read_bytes(), self.original)
-
-    def test_migration_retains_settings_without_empty_overrides(self):
-        self.config.write_text("model: fixture\n")
-        self.call("install", "--apply")
-        with self.config.open("a") as f:
-            f.write("new_field: true\n")
-        self.call("uninstall", "--apply")
-        self.assertEqual(
-            yaml.safe_load(self.config.read_bytes()), dict(model="fixture", new_field=True)
-        )
-
-    def test_modified_plugin_retained(self):
-        self.call("install", "--apply")
-        (self.dest / "user.py").write_text("custom")
-        self.call("uninstall", "--apply", expected=1)
-        self.assertTrue((self.dest / "user.py").exists())
-
-    def test_lock_held(self):
-        with edit_lock(self.state / "bridge.json"):
-            self.call("install", "--apply", expected=1)
-        self.assertFalse(self.dest.exists())
-
-    def test_unsafe_token(self):
-        self.token.chmod(0o644)
-        self.call("install", "--apply", expected=1)
-        self.assertFalse(self.dest.exists())
-
-    def test_existing_adapter_conflict(self):
-        self.config.write_text("platforms:\n  agent_wechat:\n    enabled: true\n")
-        self.call("install", "--apply", expected=1)
-        self.assertFalse(self.dest.exists())
-
-    def test_duplicate_keys_refused(self):
-        self.config.write_text("model: a\nmodel: b\n")
-        self.call("install", "--apply", expected=1)
-        self.assertFalse(self.dest.exists())
-
-    def test_status_during_initialization(self):
+    def test_status_before_and_during_init(self):
+        self.assertEqual(json.loads(self.call("status")), {"status": "not started"})
         (self.state / "state.db").touch(mode=0o600)
-        self.assertIn("initializing", self.call("status"))
+        self.assertEqual(json.loads(self.call("status")), {"status": "initializing"})
 
     def test_clear_groups_offline_is_explicit_and_locked(self):
-        import json
-
-        path = self.state / "bridge.json"
-        raw = json.loads(path.read_bytes())
-        raw["groups"] = {"one@chatroom": ["bob"]}
-        path.write_text(json.dumps(raw))
-        self.token.unlink()
-        self.call("groups", "--clear")
-        self.assertEqual(json.loads(path.read_bytes()), raw)
-        with edit_lock(path):
-            self.call("groups", "--clear", "--apply", expected=1)
-        self.assertEqual(json.loads(path.read_bytes()), raw)
-        self.call("groups", "--clear", "--apply")
-        self.assertEqual(json.loads(path.read_bytes()), {**raw, "groups": {}})
-
-    def test_doctor_detects_drift_before_network(self):
-        self.call("install", "--apply")
-        (self.dest / "adapter.py").write_text("changed")
-        result = self.call("doctor", expected=1)
-        self.assertIn("installed plugin changed", result)
+        before = self.config.read_text(encoding="utf-8")
+        with patch.dict(os.environ, {ENV_TOKEN: ""}):
+            self.call("groups", "--clear")
+            self.assertEqual(self.config.read_text(encoding="utf-8"), before)
+            with edit_lock(self.state):
+                self.call("groups", "--clear", "--apply", expected=1)
+            self.assertEqual(self.config.read_text(encoding="utf-8"), before)
+            self.call("groups", "--clear", "--apply")
+        updated = yaml.safe_load(self.config.read_text(encoding="utf-8"))
+        self.assertEqual(updated["platforms"]["wechat_native"]["extra"]["groups"], {})
+        self.assertEqual(updated["platform_toolsets"]["wechat_native"], ["no_mcp"])
+        self.assertFalse(updated["platforms"]["wechat_native"]["typing_indicator"])
+        self.assertFalse(updated["platforms"]["wechat_native"]["gateway_restart_notification"])
+        self.assertEqual(updated["model"]["default"], "fixture")
 
     def test_ambiguous_group_options_never_persist(self):
-        path = self.state / "bridge.json"
-        before = path.read_bytes()
+        before = self.config.read_text(encoding="utf-8")
         for bad in ["one@chatroom=*", "one=bob", "one@chatroom=bob,bob"]:
             self.call("groups", "--group", bad, "--apply", expected=1)
-        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.config.read_text(encoding="utf-8"), before)
 
-    def test_status_before_connection(self):
-        self.assertIn("not started", self.call("status"))
+    def test_validation_hooks_and_secret_scope(self):
+        self.assertTrue(check_requirements())
+        cfg = SimpleNamespace(
+            extra={"url": "http://127.0.0.1:6174", "account": "demo", "owner": "owner"}
+        )
+        self.assertTrue(validate_config(cfg))
+        self.assertTrue(is_connected(cfg))
+        self.assertTrue(config_connected(cfg))
+        with patch.dict(os.environ, {ENV_TOKEN: ""}):
+            self.assertFalse(validate_config(cfg))
+            self.assertFalse(is_connected(cfg))
+        with patch.dict(os.environ, {ENV_URL: "https://example.invalid"}):
+            self.assertFalse(validate_config(cfg))
+
+    def test_env_enablement_and_yaml_bridge(self):
+        shared = types.ModuleType("gateway.platforms._shared")
+        shared.get_scoped_secret = lambda name, default=None: os.getenv(name, default)
+        shared.seed_extra_from_env = lambda spec: {
+            key: (conv(os.getenv(env)) if conv else os.getenv(env))
+            for env, key, conv in spec
+            if os.getenv(env)
+        }
+        shared.apply_yaml_bridge = lambda cfg, spec: {
+            key: cfg[key] for key, _env, _kind in spec if key in cfg
+        }
+        gw_pkg = types.ModuleType("gateway")
+        plat_pkg = types.ModuleType("gateway.platforms")
+        with patch.dict(
+            sys.modules,
+            {
+                "gateway": gw_pkg,
+                "gateway.platforms": plat_pkg,
+                "gateway.platforms._shared": shared,
+            },
+        ):
+            seeded = env_enablement()
+            self.assertEqual(
+                seeded,
+                {"url": "http://127.0.0.1:6174", "account": "demo", "owner": "owner"},
+            )
+            self.assertNotIn("token", seeded)
+            bridged = apply_yaml_config(
+                {},
+                {
+                    "url": "http://127.0.0.1:6174",
+                    "account": "demo",
+                    "owner": "owner",
+                    "groups": {"one@chatroom": ["bob"]},
+                    "media": {"receive": ["image"]},
+                },
+            )
+            self.assertEqual(bridged["groups"], {"one@chatroom": ["bob"]})
+            self.assertEqual(bridged["media"], {"receive": ["image"]})
 
 
 class GroupOptions(unittest.TestCase):
     def test_group_flags(self):
-        from hermes_wechat.cli import parse_groups
-
         self.assertEqual(parse_groups([]), {})
         self.assertEqual(
             parse_groups(["one@chatroom=a,b", "two@chatroom=c"]),
@@ -163,9 +185,6 @@ class GroupOptions(unittest.TestCase):
         )
 
     def test_invalid_flags(self):
-        from hermes_wechat.cli import parse_groups
-        from hermes_wechat.config import BridgeError
-
         for args in [["group"], ["group="], ["=a"], ["one=x", "one=y"]]:
             with self.assertRaises(BridgeError):
                 parse_groups(args)

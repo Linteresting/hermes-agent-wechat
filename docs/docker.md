@@ -83,7 +83,7 @@ docker compose exec gateway python /app/start.py status
 - 修改配置、密钥或名单后执行 `docker compose up -d --force-recreate --wait gateway`。Compose 文件密钥为只读挂载，某些编辑器会更换文件对象，单纯 restart 可能仍看到旧值。
 - 更新代码后执行 `docker compose up -d --build --wait`。停止使用 `docker compose down`，保留卷。**不要使用 down -v**，这会删除账本，独立部署还会删除 Native 登录和数据。
 - 查看状态可用 `docker compose logs --tail 50 gateway`。日志可能含会话标识和第三方错误信息，提交问题前须脱敏。首次没有环境变量白名单时 Hermes 可能提示默认拒绝，平台仍通过插件的明确名单授权，不要设置全局放行。
-- 运行数据保存在 bridge-state 卷。容器内 /data/user/profile 是专用托管配置，启动时按本地 JSON 重新生成，不要手改或挂载已有 Hermes HOME。/data/user/bridge/state.db 记录游标和投递状态。Native 独立使用 native-data 和 native-scratch 卷。停机备份配置、令牌、数据卷后再迁移。
+- 运行数据保存在 `bridge-state` 卷。容器内 `/data/user/profile` 是专用托管配置，启动时按本地 JSON 重新生成，不要手改或挂载已有 Hermes HOME。`/data/user/profile/plugin-data/wechat-native/state.db` 记录游标和投递状态，Native 令牌仅在容器运行期经环境变量 `WECHAT_NATIVE_TOKEN` 传入进程，不落盘到持久化配置。Native 独立使用 `native-data` 和 `native-scratch` 卷。停机备份配置、令牌、数据卷后再迁移。
 
 ## 常见问题
 

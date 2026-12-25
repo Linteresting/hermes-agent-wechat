@@ -60,8 +60,8 @@ def stamp(files, base, version, tag):
     changes = {
         "pyproject.toml": [(f'version = "{base}"', f'version = "{version}"')],
         "hermes_wechat/plugin.yaml": [(f"version: {base}\n", f"version: {version}\n")],
-        "hermes_wechat/cli.py": [(f'%(prog)s {base}"', f'%(prog)s {version}"')],
-        "README.md": [(f"**{old_tag} ", f"**{tag} "), (f"-{base}-py3-", f"-{version}-py3-")],
+        "catalog/wechat-native.yaml": [(f'version: "{base}"\n', f'version: "{version}"\n')],
+        "README.md": [(f"**{old_tag} ", f"**{tag} ")],
     }
     for filename, replacements in changes.items():
         text = files[filename].decode()

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace as NS
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from test_engine import Fixture, event
 
@@ -23,6 +23,7 @@ from hermes_wechat.media import (
     read_file,
     requested_format,
     select_asset,
+    synthesize,
 )
 from hermes_wechat.native import Native
 
@@ -273,6 +274,55 @@ class MediaTests(unittest.TestCase):
         ]:
             self.assertEqual(receipt(**changes), "unknown")
 
+    def test_synthesize_discovers_tool_and_accepts_default_umask_output(self):
+        import json
+        import sys
+        import types
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            root.chmod(0o700)
+            cfg = Settings(
+                root,
+                "http://127.0.0.1:6174",
+                "test",
+                "owner",
+                media=MediaOptions(send=("voice",), tts=True),
+                token_value="synthetic",
+            )
+            discovered = []
+
+            class FakeRegistry:
+                def __init__(self):
+                    self.loaded = False
+
+                def get_entry(self, name):
+                    return object() if self.loaded else None
+
+                def dispatch(self, name, args):
+                    self.assert_name = name
+                    out = Path(args["output_path"])
+                    out.write_bytes(b"ID3fake-mp3")
+                    out.chmod(0o644)
+                    return json.dumps({"success": True, "file_paths": [str(out)]})
+
+            fake_reg = FakeRegistry()
+
+            def fake_discover():
+                discovered.append(True)
+                fake_reg.loaded = True
+
+            tools_pkg = types.ModuleType("tools")
+            reg_mod = types.ModuleType("tools.registry")
+            reg_mod.registry = fake_reg
+            reg_mod.discover_builtin_tools = fake_discover
+            with patch.dict(sys.modules, {"tools": tools_pkg, "tools.registry": reg_mod}):
+                item = synthesize(cfg, "你好，圣诞快乐")
+            self.assertEqual(discovered, [True])
+            self.assertEqual(item.kind, "voice")
+            self.assertEqual(item.name, "answer.mp3")
+            self.assertEqual(item.data, b"ID3fake-mp3")
+
 
 class MediaTurns(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -281,11 +331,11 @@ class MediaTurns(unittest.IsolatedAsyncioTestCase):
         self.cfg = Settings(
             Path(folder.name),
             "http://127.0.0.1:6174",
-            Path(folder.name) / "token",
             "test",
             "owner",
             {"room@chatroom": ["bob"]},
             media=MediaOptions(KINDS, KINDS),
+            token_value="synthetic-token",
         )
         self.api = Fixture()
         self.api.upload = Mock(return_value="source")

@@ -7,23 +7,53 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import hermes_wechat
-from hermes_wechat.config import BridgeError, Settings, check, private_dir, read_private, unique
+from hermes_wechat.config import (
+    ENV_TOKEN,
+    BridgeError,
+    Settings,
+    check,
+    ensure_private_dir,
+    private_dir,
+    unique,
+)
 from hermes_wechat.ledger import summary
 from hermes_wechat.media import check_library
 from hermes_wechat.native import Native
 
 HOME = Path("/data/user")
 PROFILE = HOME / "profile"
-STATE = HOME / "bridge"
+STATE = PROFILE / "plugin-data" / "wechat-native"
 SECRETS = Path("/run/secrets")
 RUN = Path("/tmp/bridge")
 LEDGER = STATE / "state.db"
+
+
+def read_private(path, limit=65536):
+    path = Path(path)
+    check(path.is_absolute() and path.resolve() == path, "invalid private path")
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    try:
+        info = os.fstat(fd)
+        check(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == os.geteuid()
+            and not info.st_mode & 0o077
+            and info.st_nlink == 1
+            and info.st_size <= limit,
+            "expected a private regular file (0600)",
+        )
+        data = os.read(fd, limit + 1)
+        check(len(data) == info.st_size, "private file changed during read")
+        return data.decode("utf-8")
+    finally:
+        os.close(fd)
 
 
 def model_config(value):
@@ -91,11 +121,10 @@ def prepare(folder, lookup=False):
     else:
         check(raw.get("owner") != "REPLACE_OWNER", "set owner to the exact direct chat ID")
         model = model_config(model)
-    write(folder / "native.token", read_token(read_private(SECRETS / "native.token").strip()))
-    raw["token_file"] = str(folder / "native.token")
-    path = folder / "bridge.json"
-    write(path, json.dumps(raw))
-    return Settings.load(path), model
+    token = read_token(read_private(SECRETS / "native.token", 4096).strip())
+    cfg = Settings.from_mapping(folder, raw, token=token)
+    cfg.token()
+    return cfg, model
 
 
 def validate(api):
@@ -123,11 +152,29 @@ def validate(api):
     print(f"Native online. Owner and {len(cfg.groups)} group(s) verified. No send attempted.")
 
 
+def _platform_extra(cfg):
+    return {
+        "url": cfg.url,
+        "account": cfg.account,
+        "owner": cfg.owner,
+        "groups": cfg.groups,
+        "poll_seconds": cfg.poll_seconds,
+        "max_age_seconds": cfg.max_age_seconds,
+        "media": {
+            "receive": list(cfg.media.receive),
+            "send": list(cfg.media.send),
+            "groups": cfg.media.groups,
+            "tts": cfg.media.tts,
+            "max_bytes": cfg.media.max_bytes,
+            "library": cfg.media.library,
+        },
+    }
+
+
 def configure(cfg, model):
     # Only disposable generated configuration is updated. State survives image upgrades.
-    for directory in (HOME, PROFILE, STATE, PROFILE / "plugins"):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        private_dir(directory)
+    for directory in (HOME, PROFILE, PROFILE / "plugins", STATE):
+        ensure_private_dir(directory)
     marker = PROFILE / ".managed-by-hermes-agent-wechat"
     if not marker.exists():
         check(
@@ -148,13 +195,8 @@ def configure(cfg, model):
                 check(plugin.is_dir() and not plugin.is_symlink(), "unsafe managed plugin")
                 plugin.rename(Path(tmp) / "previous")
             stage.rename(plugin)
-        raw = json.loads(read_private(cfg.directory / "bridge.json"))
-        # Keep the actual scoped token in tmpfs, never in persistent configuration.
         RUN.mkdir(mode=0o700, exist_ok=True)
         private_dir(RUN)
-        write(RUN / "native.token", cfg.token())
-        raw["token_file"] = str(RUN / "native.token")
-        write(STATE / "bridge.json", json.dumps(raw))
         profile = dict(
             model=model,
             updates={"check": False},
@@ -167,7 +209,7 @@ def configure(cfg, model):
                     enabled=True,
                     typing_indicator=False,
                     gateway_restart_notification=False,
-                    extra={"bridge_config": str(STATE / "bridge.json")},
+                    extra=_platform_extra(cfg),
                 )
             },
         )
@@ -238,7 +280,11 @@ def main():
             return
         configure(cfg, model)
         write(RUN / "pid", str(os.getpid()))
-        os.environ.update(OPENAI_API_KEY=key, OPENAI_BASE_URL=model["base_url"])
+        os.environ.update(
+            OPENAI_API_KEY=key,
+            OPENAI_BASE_URL=model["base_url"],
+            **{ENV_TOKEN: cfg.token()},
+        )
     os.execv("/opt/hermes/.venv/bin/hermes", ["hermes", "gateway", "run"])
 
 

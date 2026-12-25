@@ -66,10 +66,15 @@ class TestRelease(unittest.TestCase):
         self.assertEqual(release.plan(git("rev-parse", "HEAD"))[2], "v1.0.0")
 
     def test_archive_only_contains_versioned_tracked_files(self):
-        names = ["pyproject.toml", "README.md", "hermes_wechat/cli.py", "hermes_wechat/plugin.yaml"]
+        names = [
+            "pyproject.toml",
+            "README.md",
+            "catalog/wechat-native.yaml",
+            "hermes_wechat/plugin.yaml",
+        ]
         for name in names:
             path = Path(name)
-            path.parent.mkdir(exist_ok=True)
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes((ROOT / path).read_bytes())
         Path(".gitignore").write_text(".env\n")
         self.commit()
@@ -85,11 +90,12 @@ class TestRelease(unittest.TestCase):
             self.assertEqual(
                 {p.split("/", 1)[1] for p in archive.namelist()}, set(names) | {".gitignore"}
             )
+            old_tag = release.version_pair(base, 0)[1]
             for name in names:
                 staged = archive.read(f"{release.PROJECT}-{version}/{name}")
                 self.assertEqual(staged, (work / "source" / name).read_bytes())
-                self.assertIn(version, staged.decode())
-                self.assertIn(base, Path(name).read_text())
+                self.assertTrue(version in staged.decode() or tag in staged.decode(), name)
+                self.assertTrue(base in Path(name).read_text() or old_tag in Path(name).read_text())
         git("add", "--force", ".env")
         with self.assertRaises(ValueError):
             release.prepare(sha, Path("blocked"))

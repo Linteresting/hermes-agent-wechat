@@ -48,8 +48,8 @@ def configure(home, endpoint):
         "openai": {"base_url": endpoint, "model": "tts-1", "voice": "alloy"},
     }
     profile.write_text(json.dumps(raw))
-    folder = home / "wechat-native" / "outbox"
-    folder.mkdir(mode=0o700)
+    folder = home / "plugin-data" / "wechat-native" / "outbox"
+    folder.mkdir(mode=0o700, parents=True)
     for name, body in [
         ("square.png", sample_png()),
         ("tone.wav", sample_wave()),
@@ -58,10 +58,9 @@ def configure(home, endpoint):
         path = folder / name
         path.write_bytes(body)
         path.chmod(0o600)
-    path = folder.parent / "bridge.json"
-    cfg = json.loads(path.read_text())
     kinds = ["image", "file", "sticker", "voice"]
-    cfg["media"] = {
+    extra = raw["platforms"]["wechat_native"]["extra"]
+    extra["media"] = {
         "receive": kinds,
         "send": kinds,
         "tts": True,
@@ -71,8 +70,8 @@ def configure(home, endpoint):
             for k, f in zip(kinds, ["square.png", "note.txt", "square.png", "tone.wav"])
         },
     }
-    cfg["poll_seconds"] = 1
-    path.write_text(json.dumps(cfg))
+    extra["poll_seconds"] = 1
+    profile.write_text(json.dumps(raw))
 
 
 def exercise(control, api, calls, replies, state, wait_for):

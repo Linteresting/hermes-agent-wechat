@@ -51,9 +51,9 @@ COPY --from=build /opt/hermes /opt/hermes
 # Volume initialization is independent of the runtime UID.
 RUN mkdir -p /data && chmod 1777 /data
 COPY --chmod=644 LICENSE /app/LICENSE
-COPY --chmod=644 hermes_wechat/__init__.py hermes_wechat/adapter.py hermes_wechat/config.py \
-    hermes_wechat/engine.py hermes_wechat/ledger.py hermes_wechat/native.py \
-    hermes_wechat/media.py hermes_wechat/plugin.yaml /app/hermes_wechat/
+COPY --chmod=644 hermes_wechat/__init__.py hermes_wechat/adapter.py hermes_wechat/commands.py \
+    hermes_wechat/config.py hermes_wechat/engine.py hermes_wechat/ledger.py \
+    hermes_wechat/media.py hermes_wechat/native.py hermes_wechat/plugin.yaml /app/hermes_wechat/
 COPY --chmod=644 deploy/start.py /app/start.py
 RUN chmod 755 /app /app/hermes_wechat
 ENV HOME=/data/user HERMES_HOME=/data/user/profile PATH="/opt/hermes/.venv/bin:${PATH}"

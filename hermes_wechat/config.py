@@ -1,13 +1,22 @@
 """Private configuration for a single Native account and an explicit sender list."""
 
 import ipaddress
-import json
 import os
 import re
 import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
+
+ENV_URL = "WECHAT_NATIVE_URL"
+ENV_ACCOUNT = "WECHAT_NATIVE_ACCOUNT"
+ENV_OWNER = "WECHAT_NATIVE_OWNER"
+ENV_TOKEN = "WECHAT_NATIVE_TOKEN"
+ENV_POLL_SECONDS = "WECHAT_NATIVE_POLL_SECONDS"
+ENV_MAX_AGE_SECONDS = "WECHAT_NATIVE_MAX_AGE_SECONDS"
+
+PLUGIN_DATA_NAME = "wechat-native"
+DEFAULT_URL = "http://127.0.0.1:6174"
 
 
 class BridgeError(Exception):
@@ -28,24 +37,49 @@ def private_dir(path):
     )
 
 
-def read_private(path, limit=65536):
-    check(path.is_absolute() and path.resolve() == path, "invalid private path")
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+def ensure_private_dir(path):
+    path = Path(path).expanduser().absolute()
+    check(not path.is_symlink(), "expected a non-symlink directory")
+    path.mkdir(mode=0o700, parents=True, exist_ok=True)
+    info = path.stat()
+    check(
+        stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid(),
+        "private directory must be owned by this user",
+    )
+    if info.st_mode & 0o077:
+        path.chmod(0o700)
+    private_dir(path)
+    return path
+
+
+def default_state_dir():
     try:
-        info = os.fstat(fd)
-        check(
-            stat.S_ISREG(info.st_mode)
-            and info.st_uid == os.geteuid()
-            and not info.st_mode & 0o077
-            and info.st_nlink == 1
-            and info.st_size <= limit,
-            "expected a private regular file (0600)",
-        )
-        data = os.read(fd, limit + 1)
-        check(len(data) == info.st_size, "private file changed during read")
-        return data.decode("utf-8")
-    finally:
-        os.close(fd)
+        from plugins.plugin_storage import plugin_data_dir
+
+        return ensure_private_dir(plugin_data_dir(PLUGIN_DATA_NAME))
+    except ImportError:
+        home = Path(os.environ.get("HERMES_HOME", Path.home() / ".hermes")).expanduser().absolute()
+        return ensure_private_dir(home / "plugin-data" / PLUGIN_DATA_NAME)
+
+
+def get_scoped_env(name, default=""):
+    try:
+        from gateway.platforms._shared import get_scoped_secret
+
+        value = get_scoped_secret(name, default)
+    except ImportError:
+        value = os.getenv(name, default)
+    return default if value is None else str(value)
+
+
+def parse_token(raw):
+    check(type(raw) is str, "configure WECHAT_NATIVE_TOKEN")
+    token = raw.strip()
+    check(
+        bool(token) and re.fullmatch(r"[A-Za-z0-9._~+/-]+={0,2}", token) is not None,
+        "invalid Native token format",
+    )
+    return token
 
 
 def endpoint(url):
@@ -82,6 +116,27 @@ def unique(pairs):
     result = dict(pairs)
     check(len(result) == len(pairs), "duplicate JSON field")
     return result
+
+
+def parse_groups(values):
+    groups = {}
+    for raw in values:
+        room, sep, members = raw.partition("=")
+        check(
+            sep and room and members and room not in groups,
+            "use --group ROOM@chatroom=MEMBER[,MEMBER] once per group",
+        )
+        groups[room] = members.split(",")
+    return groups
+
+
+def _parse_int(value, label, low, high):
+    if type(value) is str:
+        text = value.strip()
+        check(re.fullmatch(r"[0-9]+", text) is not None, f"{label} must be {low}..{high}")
+        value = int(text)
+    check(type(value) is int and low <= value <= high, f"{label} must be {low}..{high}")
+    return value
 
 
 KINDS = ("image", "file", "sticker", "voice")
@@ -161,20 +216,19 @@ class MediaOptions:
 class Settings:
     directory: Path
     url: str
-    token_file: Path
     account: str
     owner: str
-    groups: dict
+    groups: dict = field(default_factory=dict)
     poll_seconds: int = 2
     max_age_seconds: int = 300
     media: MediaOptions = field(default_factory=MediaOptions)
+    token_value: str | None = field(default=None, repr=False)
 
     @classmethod
-    def load(cls, path):
-        path = Path(path)
-        private_dir(path.parent)
-        raw = json.loads(read_private(path), object_pairs_hook=unique)
-        required = {"account", "owner", "url", "token_file"}
+    def from_mapping(cls, directory, raw, *, token=None):
+        directory = Path(directory)
+        private_dir(directory)
+        required = {"account", "owner", "url"}
         check(
             type(raw) is dict
             and required
@@ -182,11 +236,14 @@ class Settings:
             <= required | {"groups", "poll_seconds", "max_age_seconds", "media"},
             "missing or unknown configuration fields",
         )
-        check(type(raw["token_file"]) is str, "token_file must be a path")
-        raw["token_file"] = Path(raw["token_file"])
-        raw.setdefault("groups", {})
-        raw["media"] = MediaOptions.parse(raw.get("media", {}))
-        cfg = cls(path.parent, **raw)
+        data = dict(raw)
+        data.setdefault("groups", {})
+        data["poll_seconds"] = _parse_int(data.get("poll_seconds", 2), "poll_seconds", 1, 60)
+        data["max_age_seconds"] = _parse_int(
+            data.get("max_age_seconds", 300), "max_age_seconds", 1, 3600
+        )
+        data["media"] = MediaOptions.parse(data.get("media", {}))
+        cfg = cls(directory, **data, token_value=token)
         endpoint(cfg.url)
         check(identifier(cfg.account) and identifier(cfg.owner), "invalid account or owner ID")
         check(type(cfg.groups) is dict and len(cfg.groups) <= 100, "invalid groups")
@@ -200,17 +257,32 @@ class Settings:
                 and len(set(members)) == len(members),
                 "groups require a chatroom ID and exact member IDs",
             )
-        check(
-            type(cfg.poll_seconds) is int and 1 <= cfg.poll_seconds <= 60,
-            "poll_seconds must be 1..60",
-        )
-        check(
-            type(cfg.max_age_seconds) is int and 1 <= cfg.max_age_seconds <= 3600,
-            "max_age_seconds must be 1..3600",
-        )
         return cfg
 
+    @classmethod
+    def from_platform_config(cls, config, *, directory=None):
+        extra = getattr(config, "extra", None) or {}
+        check(type(extra) is dict, "invalid platform extra configuration")
+        raw = {
+            "url": get_scoped_env(ENV_URL, "").strip() or extra.get("url") or DEFAULT_URL,
+            "account": get_scoped_env(ENV_ACCOUNT, "").strip() or extra.get("account", ""),
+            "owner": get_scoped_env(ENV_OWNER, "").strip() or extra.get("owner", ""),
+            "groups": extra.get("groups", {}),
+            "media": extra.get("media", {}),
+        }
+        env_poll = get_scoped_env(ENV_POLL_SECONDS, "").strip()
+        if env_poll:
+            raw["poll_seconds"] = env_poll
+        elif "poll_seconds" in extra:
+            raw["poll_seconds"] = extra["poll_seconds"]
+        env_age = get_scoped_env(ENV_MAX_AGE_SECONDS, "").strip()
+        if env_age:
+            raw["max_age_seconds"] = env_age
+        elif "max_age_seconds" in extra:
+            raw["max_age_seconds"] = extra["max_age_seconds"]
+        target = ensure_private_dir(directory) if directory is not None else default_state_dir()
+        return cls.from_mapping(target, raw)
+
     def token(self):
-        token = read_private(self.token_file, 4096).strip()
-        check(re.fullmatch(r"[A-Za-z0-9._~+/-]+={0,2}", token), "invalid Native token format")
-        return token
+        raw = self.token_value if self.token_value is not None else get_scoped_env(ENV_TOKEN, "")
+        return parse_token(raw)
