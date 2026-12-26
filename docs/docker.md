@@ -68,6 +68,20 @@ docker compose run --rm gateway lookup --room 'example@chatroom' --search '群�
 {"example@chatroom": ["example_member", "another_member"]}
 ```
 
+从 v0.5.1 起，Compose 会把以下可选字段从 `local/bridge.json` 传给 Gateway。**升级前请核对之前填写的好友名单和群上下文设置**，旧版本忽略的配置会开始生效。以下示例保留默认值，可将需要的字段合并到 JSON 顶层。
+
+```json
+{
+  "friends": [],
+  "friend_policy": {"allow_media": false, "max_per_hour": 20, "max_per_day": 100},
+  "group_context": {"enabled": true, "max_messages": 12, "max_age_seconds": 1800},
+  "reply": {"typing_indicator": false, "quote_in_dm": false, "quote_in_groups": true, "mention_sender_in_groups": true},
+  "max_concurrent_turns": 4
+}
+```
+
+`friends` 填写好友私聊 ID，启动和 `doctor` 会检查每个好友的会话。清空列表并重建容器即可撤销所有好友授权。好友媒体还受全局媒体配置限制，素材库仅供主人私聊调用。Compose 默认关闭输入提示，按需设置 `reply.typing_indicator`。
+
 ## 启动与检查
 
 ```bash

@@ -10,10 +10,12 @@ import sqlite3
 import stat
 import sys
 import tempfile
+from dataclasses import asdict
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import hermes_wechat
+from hermes_wechat.commands import check_friends
 from hermes_wechat.config import (
     ENV_TOKEN,
     BridgeError,
@@ -116,6 +118,10 @@ def prepare(folder, lookup=False):
     raw = json.loads(read_private(SECRETS / "bridge.json"), object_pairs_hook=unique)
     check(type(raw) is dict and "token_file" not in raw, "invalid bridge.json")
     model = raw.pop("model", None)
+    # Existing Compose installations keep typing off unless explicitly enabled.
+    reply = raw.setdefault("reply", {})
+    if isinstance(reply, dict):
+        reply.setdefault("typing_indicator", False)
     if lookup:
         raw.update(owner="directory-query", groups={})
     else:
@@ -137,6 +143,7 @@ def validate(api):
     if "cursor" in info:
         check(head >= info["cursor"], "Native log moved backwards")
         api.page(info["cursor"])
+    check_friends(api, own)
     for chat in [cfg.owner, *cfg.groups]:
         thread = api.thread(chat)
         check(
@@ -149,7 +156,10 @@ def validate(api):
         )
         for member in cfg.groups.get(chat, []):
             check(member != own and api.member(chat, member), "unconfirmed group member")
-    print(f"Native online. Owner and {len(cfg.groups)} group(s) verified. No send attempted.")
+    print(
+        f"Native online. Owner, {len(cfg.friends)} friend(s) and {len(cfg.groups)} group(s) "
+        "verified. No send attempted."
+    )
 
 
 def _platform_extra(cfg):
@@ -158,7 +168,12 @@ def _platform_extra(cfg):
         "account": cfg.account,
         "owner": cfg.owner,
         "groups": cfg.groups,
-        "allow_from": [cfg.owner],
+        "friends": list(cfg.friends),
+        "friend_policy": asdict(cfg.friend_policy),
+        "group_context": asdict(cfg.group_context),
+        "reply": asdict(cfg.reply),
+        "max_concurrent_turns": cfg.max_concurrent_turns,
+        "allow_from": [cfg.owner, *cfg.friends],
         "group_allow_from": sorted({u for members in cfg.groups.values() for u in members}),
         "poll_seconds": cfg.poll_seconds,
         "max_age_seconds": cfg.max_age_seconds,
@@ -215,7 +230,7 @@ def configure(cfg, model):
             platforms={
                 "wechat_native": dict(
                     enabled=True,
-                    typing_indicator=False,
+                    typing_indicator=cfg.reply.typing_indicator,
                     gateway_restart_notification=False,
                     extra=_platform_extra(cfg),
                 )

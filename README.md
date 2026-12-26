@@ -19,7 +19,7 @@
 
 ## 中文完整指南
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.5.0 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.5.1 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|
@@ -27,7 +27,7 @@
 | 好友私聊（可选） | 默认关闭。经 `hermes wechat-native friends --friend ID --apply` 显式授权后，支持授权好友 1v1 私聊；默认仅文本（不开放媒体）、带独立小时/日频控配额且严禁触发主人主动投递 |
 | 群聊 | 默认关闭。只能由名单内的群成员通过微信原生 @ 或引用同群内本桥已受理的回复触发；支持内存级最近群聊上下文（仅缓冲授权成员、撤回即时清除、绝不落盘）以及原生引用回复与原生 `@` 提问人 |
 | 主动投递（可选） | 默认关闭。经 `hermes wechat-native proactive --enable --apply` 显式授权后，仅允许向主人私聊（`owner`）发送定时提醒/通知，带独立频控与 SQLite 审计账本 |
-| 并发与恢复 | **同会话严格串行、跨会话有界并发**（默认最多 4 路，慢群聊不阻塞主人私聊）。首次启动跳过历史，后续按游标恢复；读链路短暂断连自动退避重连；回复前检查撤回，回执不明时不重发；支持 `ledger` 巡检与 `rebase` 安全恢复过期游标 |
+| 并发与恢复 | **同会话严格串行、跨会话有界并发**（默认最多 4 路，执行与排队合计最多 8 个回合，满载后暂停取新消息）。首次启动跳过历史，后续按游标恢复；读链路短暂断连自动退避重连；回复前检查撤回，回执不明时不重发；支持 `ledger` 巡检与 `rebase` 安全恢复过期游标 |
 | [媒体](docs/media.md) | 图片、文件、表情、语音可分别授权。支持受控素材、语音合成（可选 `auto_voice_reply` 语音来语音回、中英文触发词）和把回复生成 TXT 文件 |
 | 当前限制 | Linux 单账号、单实例。暂不支持视频、通话或自动登录；`v0.4+` 依赖 Hermes Agent `>=1.1.0`（`hermes_sdk`） |
 
@@ -97,7 +97,7 @@ hermes wechat-native doctor
 
 禁用所有群使用 `hermes wechat-native groups --clear --apply`（支持离线清空）。不在名单里的成员即使 `@` 也不会触发；纯文本 `@`、`@所有人`、私聊回执或其他群的引用均不触发。只有同群内本桥有确认记录且能核实来自本账号的引用才会触发。每个群成员的会话键独立，群内回复对全群可见，且默认自动附带原生引用与 `@` 提问人。
 
-如需开放部分可信好友 1v1 私聊，可使用 `friends` 命令（默认关闭媒体、按好友小时/日限流，且无法使用主人主动投递）：
+如需开放部分可信好友 1v1 私聊，可使用 `friends` 命令（默认关闭媒体、按好友小时/日限流，且无法使用主人主动投递）。即使使用 `--allow-media`，预设素材库也仅供主人私聊调用。
 
 ```bash
 hermes wechat-native friends --friend 'wxid_friend_a' --max-per-hour 20 --max-per-day 100

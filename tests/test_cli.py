@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import MappingProxyType
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 import sdk_shim
 
@@ -323,6 +323,26 @@ class TransportSecurityTests(unittest.IsolatedAsyncioTestCase):
         )
         self.transport = WeChatTransport(self.services, PlatformSettings(enabled=True))
         self.transport.engine = type("FakeEngine", (), {"reply": AsyncMock(return_value=True)})()
+
+    async def test_library_is_owner_only_even_with_friend_media(self):
+        self.services.settings.set("friends", ["alice"])
+        self.services.settings.set("media", {"send": ["file"]})
+        for allowed in (False, True):
+            self.services.settings.set("friend_policy", {"allow_media": allowed})
+            transport = WeChatTransport(self.services, PlatformSettings(enabled=True))
+            engine = transport.engine = self.transport.engine
+            engine.reply_asset = AsyncMock()
+            engine.reply.reset_mock()
+            friend = Turn("fk", "f1", "alice", "alice", "dm", "发送文件 guide", 1.0, role="friend")
+            owner = Turn("ok", "o1", "owner", "owner", "dm", "发送文件 guide", 1.0)
+            with patch("hermes_wechat.media.library_item") as lookup:
+                await transport._dispatch(friend)
+                lookup.assert_not_called()
+                engine.reply_asset.assert_not_awaited()
+                engine.reply.assert_awaited_once()
+                await transport._dispatch(owner)
+                lookup.assert_called_once_with(transport.settings, "file", "guide")
+                engine.reply_asset.assert_awaited_once_with(owner, "file", lookup.return_value)
 
     async def test_refuses_proactive_interim_payload_and_duplicate_sends(self):
         turn = Turn("k1", "m1", "owner", "owner", "dm", "hi", 1.0)

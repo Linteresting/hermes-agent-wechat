@@ -142,8 +142,12 @@ class WeChatTransport:
         assert self.engine is not None
         command = media.library_command(turn)
         if command and self.settings.media.send:
-            if turn.role == "friend" and not self.settings.friend_policy.allow_media:
-                await self.engine.reply(turn, "当前私聊未开启素材发送权限。")
+            if (
+                turn.role != "owner"
+                or turn.chat != self.settings.owner
+                or turn.sender != self.settings.owner
+            ):
+                await self.engine.reply(turn, "素材库仅限主人私聊使用。")
                 return
             kind, alias = command
             try:

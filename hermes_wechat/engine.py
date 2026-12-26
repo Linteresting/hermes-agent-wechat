@@ -400,6 +400,8 @@ class Engine:
         self._context = _GroupContextBuffer(cfg)
         self._chat_locks: dict[str, asyncio.Lock] = {}
         self._concurrency = asyncio.Semaphore(cfg.max_concurrent_turns)
+        # Bound all admitted turns, including those waiting for a busy chat's lock.
+        self._task_limit = 2 * cfg.max_concurrent_turns
         self._tasks: set[asyncio.Task] = set()
 
     @property
@@ -677,9 +679,16 @@ class Engine:
             "Native identity changed",
             fatal=True,
         )
+        if not wait and len(self._tasks) >= self._task_limit:
+            return 0
         items, _ = await asyncio.to_thread(self.api.page, self.ledger.cursor)
         batch_tasks: list[asyncio.Task] = []
         for row in items:
+            # Leave the rest of the page in Native. Do not consume context, quota or cursor.
+            if len(self._tasks) >= self._task_limit:
+                if not wait:
+                    break
+                await asyncio.wait(self._tasks, return_when=asyncio.FIRST_COMPLETED)
             if self.stopping:
                 return
             pos = cursor(row.get("cursor"))
@@ -885,6 +894,8 @@ class Engine:
                         fatal=True,
                     )
                 count = await self.process(dispatch, wait=False)
+                # A slot can open while receipt checks are running. Resume a paused page promptly.
+                resume_page = count == 25 or len(self._tasks) >= self._task_limit
                 if time.monotonic() >= next_check:
                     next_check = time.monotonic() + 30
                     await self.reconcile()
@@ -893,7 +904,15 @@ class Engine:
                     if on_status is not None:
                         await on_status("connected", None)
                 retry = 2
-                await self._sleep_interruptible(0 if count == 25 else self.cfg.poll_seconds)
+                if len(self._tasks) >= self._task_limit:
+                    # Wake on capacity, but keep checking identity and receipts during long turns.
+                    await asyncio.wait(
+                        self._tasks,
+                        timeout=self.cfg.poll_seconds,
+                        return_when=asyncio.FIRST_COMPLETED,
+                    )
+                elif not resume_page:
+                    await self._sleep_interruptible(self.cfg.poll_seconds)
             except FatalNativeError:
                 raise
             except BridgeError as exc:

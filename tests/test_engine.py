@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -541,6 +542,89 @@ class DispatchTests(unittest.IsolatedAsyncioTestCase):
         # DM does not attach quote or mentions by default
         self.assertEqual(self.api.sent[0][3], None)
         self.assertEqual(self.api.sent[0][4], None)
+
+    def queue_burst(self, count):
+        self.api.events = [event(f"m{i}", str(i)) for i in range(1, count + 1)]
+        self.api.message = lambda mid: dict(self.api.message_data, id=mid)
+
+    async def test_backpressure_stops_before_cursor_and_resumes_in_order(self):
+        limit = self.cfg.max_concurrent_turns * 2
+        self.queue_burst(2 * limit + 1)
+        release = asyncio.Event()
+        started = asyncio.Event()
+        calls = []
+
+        async def slow(turn):
+            calls.append(turn.mid)
+            started.set()
+            await release.wait()
+            await self.engine.reply(turn, "ok")
+
+        try:
+            for _ in range(3):
+                await asyncio.wait_for(self.engine.process(slow, wait=False), timeout=2)
+                self.assertEqual(len(self.engine._tasks), limit)
+                self.assertEqual(self.db.cursor, limit)
+                self.assertEqual(summary(self.db.path)["turns"], {"running": limit})
+            await asyncio.wait_for(started.wait(), 2)
+            self.assertEqual(calls, ["m1"])
+            release.set()
+            await asyncio.gather(*self.engine._tasks)
+            await self.engine.process(slow)
+            self.assertEqual(calls, [e["data"]["messageId"] for e in self.api.events])
+            self.assertEqual(len(self.api.sent), len(self.api.events))
+            self.assertEqual(self.db.cursor, len(self.api.events))
+        finally:
+            await self.engine.drain()
+
+    async def test_poll_loop_wakes_on_capacity_without_waiting_for_poll_timeout(self):
+        self.db.close()
+        self.cfg = replace(self.cfg, max_concurrent_turns=1, poll_seconds=60)
+        await self.start()
+        self.queue_burst(5)
+        full = asyncio.Event()
+        release = asyncio.Event()
+        finished = asyncio.Event()
+        calls = []
+
+        async def dispatch(turn):
+            calls.append(turn.mid)
+            await release.wait()
+            if turn.mid == "m5":
+                finished.set()
+
+        async def reconcile():
+            self.assertEqual(self.db.cursor, 2)
+            full.set()
+
+        self.engine.reconcile = reconcile
+        worker = asyncio.create_task(self.engine.run(dispatch))
+        try:
+            await asyncio.wait_for(full.wait(), 2)
+            self.assertEqual(len(self.engine._tasks), 2)
+            release.set()
+            await asyncio.wait_for(finished.wait(), 3)
+            self.assertEqual(calls, ["m1", "m2", "m3", "m4", "m5"])
+        finally:
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+            await self.engine.drain()
+
+    async def test_shutdown_with_full_queue_restart_consumes_only_unclaimed_events(self):
+        limit = self.cfg.max_concurrent_turns * 2
+        self.queue_burst(limit + 2)
+        blocked = asyncio.Event()
+        try:
+            await asyncio.wait_for(self.engine.process(lambda t: blocked.wait(), wait=False), 2)
+        finally:
+            await self.engine.drain()
+        self.assertFalse(self.engine._tasks)
+        self.assertEqual(self.db.cursor, limit)
+        self.db.close()
+        await self.start()
+        await self.run_turn()
+        self.assertEqual([t.mid for t in self.calls], [f"m{limit + 1}", f"m{limit + 2}"])
+        self.assertEqual(summary(self.db.path)["turns"], {"interrupted": limit, "accepted": 2})
 
     async def test_per_chat_serial_and_cross_chat_concurrent(self):
         self.db.close()
