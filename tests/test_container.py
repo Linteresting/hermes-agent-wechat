@@ -60,6 +60,12 @@ class ComposeTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         return container.prepare(Path(temp.name), lookup)
 
+    def test_compose_passes_outbox_explicitly(self):
+        with patch.dict(os.environ, {"HERMES_WECHAT_OUTBOX": "/outbox"}):
+            cfg, _ = self.prepare()
+        self.assertEqual(cfg.outbox, Path("/outbox"))
+        self.assertEqual(cfg.token(), "synthetic-only")
+
     def test_configure_twice_preserves_state_and_keeps_secret_out_of_disk(self):
         cfg, model = self.prepare()
         container.configure(cfg, model)

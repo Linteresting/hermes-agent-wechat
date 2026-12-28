@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import fcntl
 import json
 import os
@@ -33,17 +32,13 @@ from .config import (
     parse_groups,
     parse_token,
     private_dir,
+    scoped_value,
     unique,
 )
 from .engine import is_owner_target, send_proactive_owner
 from .ledger import inspect_ledger, rebase_cursor, summary
 from .media import check_library
 from .native import Native
-
-
-def _secret(services: Services, name: str, default: str = "") -> str:
-    value = services.secrets.get(name)
-    return default if value is None else str(value)
 
 
 def check_requirements() -> bool:
@@ -63,12 +58,15 @@ def parse_target(ref: str) -> tuple[str, str | None] | None:
 
 def seed_platform(services: Services) -> dict[str, object]:
     """Seed PlatformConfig.extra from profile-scoped secrets and plugin settings."""
-    account = _secret(services, ENV_ACCOUNT).strip()
-    owner = _secret(services, ENV_OWNER).strip()
-    token = _secret(services, ENV_TOKEN).strip()
-    if not (account and owner and token):
+    try:
+        account = scoped_value(services, ENV_ACCOUNT).strip()
+        owner = scoped_value(services, ENV_OWNER).strip()
+        parse_token(scoped_value(services, ENV_TOKEN))
+        url = scoped_value(services, ENV_URL).strip() or DEFAULT_URL
+    except BridgeError:
         return {}
-    url = _secret(services, ENV_URL).strip() or DEFAULT_URL
+    if not (account and owner):
+        return {}
     friends = services.settings.get("friends")
     allow_from = [owner]
     if isinstance(friends, (list, tuple)):
@@ -94,10 +92,10 @@ def seed_platform(services: Services) -> dict[str, object]:
         )
         if members:
             seed["group_allow_from"] = members
-    poll = _secret(services, ENV_POLL_SECONDS).strip()
+    poll = scoped_value(services, ENV_POLL_SECONDS).strip()
     if poll.isdigit():
         seed["poll_seconds"] = int(poll)
-    max_age = _secret(services, ENV_MAX_AGE_SECONDS).strip()
+    max_age = scoped_value(services, ENV_MAX_AGE_SECONDS).strip()
     if max_age.isdigit():
         seed["max_age_seconds"] = int(max_age)
     return seed
@@ -106,8 +104,8 @@ def seed_platform(services: Services) -> dict[str, object]:
 def credential_key(services: Services, platform_settings: PlatformSettings) -> str | None:
     """Identify the Native account so Hermes refuses two profiles on the same account."""
     extra = platform_settings.extra
-    url = _secret(services, ENV_URL).strip() or str(extra.get("url") or DEFAULT_URL)
-    account = _secret(services, ENV_ACCOUNT).strip() or str(extra.get("account") or "")
+    url = scoped_value(services, ENV_URL).strip() or str(extra.get("url") or DEFAULT_URL)
+    account = scoped_value(services, ENV_ACCOUNT).strip() or str(extra.get("account") or "")
     if not account:
         return None
     return f"{url}|{account}"
@@ -119,12 +117,12 @@ def validate_platform(services: Services, platform_settings: PlatformSettings) -
         extra = platform_settings.extra
         if not isinstance(extra, Mapping):
             return False
-        url = _secret(services, ENV_URL).strip() or str(extra.get("url") or DEFAULT_URL)
-        account = _secret(services, ENV_ACCOUNT).strip() or str(extra.get("account") or "")
-        owner = _secret(services, ENV_OWNER).strip() or str(extra.get("owner") or "")
+        url = scoped_value(services, ENV_URL).strip() or str(extra.get("url") or DEFAULT_URL)
+        account = scoped_value(services, ENV_ACCOUNT).strip() or str(extra.get("account") or "")
+        owner = scoped_value(services, ENV_OWNER).strip() or str(extra.get("owner") or "")
         endpoint(url)
         check(identifier(account) and identifier(owner), "invalid account or owner ID")
-        parse_token(_secret(services, ENV_TOKEN))
+        parse_token(scoped_value(services, ENV_TOKEN))
         return True
     except BridgeError:
         return False
@@ -134,8 +132,12 @@ async def standalone_send(
     services: Services, message: Outbound, platform_settings: PlatformSettings
 ) -> Receipt:
     """Opt-in standalone proactive owner delivery (e.g. from a separate cron worker process)."""
-    if message.interim:
-        return Receipt(success=False, permanent=True, error="Interim messages disabled")
+    if (
+        message.interim
+        or message.reply_to is not None
+        or (message.metadata or {}).get("is_approval_prompt")
+    ):
+        return Receipt(success=False, permanent=True, error="Non-interactive notifications only")
     if message.payload is not None:
         return Receipt(success=False, permanent=True, error="Unsupported outbound payload")
     try:
@@ -148,17 +150,16 @@ async def standalone_send(
             permanent=True,
             error="Proactive owner delivery is disabled; enable via `hermes wechat-native proactive --enable --apply`",
         )
-    api = Native(cfg)
-    try:
-        own = await asyncio.to_thread(api.identity)
-    except BridgeError as exc:
-        return Receipt(success=False, permanent=True, error=str(exc))
-    if not is_owner_target(message.chat_id, cfg, own):
+    if not is_owner_target(message.chat_id, cfg):
         return Receipt(
             success=False,
             permanent=True,
             error="Proactive delivery is restricted to the authorized owner DM",
         )
+    try:
+        api = Native(cfg)
+    except BridgeError as exc:
+        return Receipt(success=False, permanent=True, error=str(exc))
     meta = message.metadata or {}
     source = "cron" if "job_id" in meta else (message.origin or "standalone")
     idem = meta.get("idempotency_key") or meta.get("run_id")
@@ -245,14 +246,21 @@ def interactive_setup(ctx: CliContext) -> None:
         return
     services = ctx.services
     ctx.echo("Agent WeChat Native", style="header")
-    existing = all(
-        _secret(services, name).strip() for name in (ENV_URL, ENV_ACCOUNT, ENV_OWNER, ENV_TOKEN)
-    )
+    try:
+        existing = all(
+            scoped_value(services, name).strip()
+            for name in (ENV_URL, ENV_ACCOUNT, ENV_OWNER, ENV_TOKEN)
+        )
+    except BridgeError as exc:
+        ctx.echo(str(exc), style="error")
+        return
     if existing and not ui.confirm(
         "Agent WeChat Native is already configured. Reconfigure?", default=False
     ):
         return
     ctx.echo(
+        "Non-interactive chats only. No clarifications or approvals over WeChat. "
+        "Setup writes URL, account, owner and token to this profile's secrets (.env). "
         "Connect Hermes to a local Agent WeChat Native daemon on a loopback HTTP IP. "
         "Use a single-account scoped token (read + send, plus media if media is enabled).",
         style="info",
@@ -260,7 +268,7 @@ def interactive_setup(ctx: CliContext) -> None:
     try:
         raw_url = ui.ask(
             "Native loopback URL",
-            default=_secret(services, ENV_URL) or DEFAULT_URL,
+            default=scoped_value(services, ENV_URL) or DEFAULT_URL,
         )
         if raw_url is None:
             ctx.echo("Setup cancelled.", style="warning")
@@ -270,7 +278,7 @@ def interactive_setup(ctx: CliContext) -> None:
 
         raw_account = ui.ask(
             "Native account ID",
-            default=_secret(services, ENV_ACCOUNT) or "personal",
+            default=scoped_value(services, ENV_ACCOUNT) or "personal",
         )
         if raw_account is None:
             ctx.echo("Setup cancelled.", style="warning")
@@ -305,7 +313,7 @@ def interactive_setup(ctx: CliContext) -> None:
 
         raw_owner = ui.ask(
             "Owner direct thread ID (must be a distinct WeChat contact)",
-            default=_secret(services, ENV_OWNER),
+            default=scoped_value(services, ENV_OWNER),
         )
         if raw_owner is None:
             ctx.echo("Setup cancelled.", style="warning")
@@ -327,7 +335,7 @@ def interactive_setup(ctx: CliContext) -> None:
         services.secrets.set(ENV_TOKEN, token)
         ctx.echo("Saved credentials to Hermes profile secrets (.env).", style="success")
         ctx.echo(
-            "Recommended config.yaml defaults: set gateway_restart_notification: false "
+            "Setup did not change tool access or notifications. In config.yaml, set gateway_restart_notification: false "
             "and platform_toolsets.wechat_native: [no_mcp] (1:1 typing_indicator is supported).",
             style="info",
         )
@@ -370,25 +378,25 @@ def cmd_lookup(ctx: CliContext, values: Mapping[str, object]) -> CliResult:
         check(not (kind and room), "use either --kind or --room, not both")
         url = (
             str(values.get("url") or "").strip()
-            or _secret(services, ENV_URL).strip()
+            or scoped_value(services, ENV_URL).strip()
             or str(extra.get("url") or DEFAULT_URL)
         )
         account = (
             str(values.get("account") or "").strip()
-            or _secret(services, ENV_ACCOUNT).strip()
+            or scoped_value(services, ENV_ACCOUNT).strip()
             or str(extra.get("account") or "")
         )
         check(identifier(account), "invalid account ID")
         endpoint(url)
         target = ensure_private_dir(services.data_dir)
-        token_raw = services.secrets.get(ENV_TOKEN)
+        token_raw = scoped_value(services, ENV_TOKEN)
         cfg = Settings(
             target,
             url,
             account,
             "directory-query",
             {},
-            token_value="" if token_raw is None else str(token_raw),
+            token_value=token_raw,
         )
         api = Native(cfg)
         api.permissions(directory=True)

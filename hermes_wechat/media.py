@@ -253,10 +253,7 @@ def library_item(cfg, kind, alias):
     check(item and item["kind"] == kind and kind in cfg.media.send, "media alias unavailable")
     if "saved" in item:
         return {"kind": "saved", "stickerId": item["saved"]}
-    if cfg.outbox is not None:
-        root = cfg.outbox
-    else:
-        root = Path(os.environ.get("HERMES_WECHAT_OUTBOX", cfg.directory / "outbox"))
+    root = cfg.outbox if cfg.outbox is not None else cfg.directory / "outbox"
     return Attachment(kind, item["file"], read_file(root, item["file"], cfg.media.max_bytes))
 
 

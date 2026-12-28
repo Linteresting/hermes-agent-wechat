@@ -1,7 +1,7 @@
 name: wechat-native
 label: Agent WeChat Native
 kind: platform
-version: 0.5.1
+version: 0.5.2
 author: Linteresting
 license: MIT
 homepage: https://github.com/Linteresting/hermes-agent-wechat
@@ -9,8 +9,9 @@ requires_hermes: ">=1.1.0"
 platforms:
   - linux
 description: >-
-  Allowlisted personal WeChat text and opt-in media bridge through a local
-  Agent WeChat Native loopback daemon, with single-turn idempotent delivery.
+  Non-interactive, allowlisted WeChat text and opt-in media bridge through a local
+  Agent WeChat Native loopback daemon, with one final reply per turn.
+  No approval or clarification prompts. Setup writes profile secrets.
 requires_env:
   - name: WECHAT_NATIVE_URL
     description: "Local loopback HTTP URL of Agent WeChat Native (e.g. http://127.0.0.1:6174)"

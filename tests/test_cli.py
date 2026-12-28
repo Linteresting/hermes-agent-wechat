@@ -3,6 +3,7 @@
 import ast
 import asyncio
 import json
+import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -19,7 +20,7 @@ except ImportError:  # Hermes runtime ships hermes_yaml instead of PyYAML
 sdk_shim.install()
 
 from hermes_sdk import CliContext  # noqa: E402
-from hermes_sdk.platform import Outbound, PlatformSettings  # noqa: E402
+from hermes_sdk.platform import ApprovalCard, ClarifyCard, Outbound, PlatformSettings  # noqa: E402
 
 import hermes_wechat  # noqa: E402
 from hermes_wechat.adapter import WeChatTransport, _Pending  # noqa: E402
@@ -178,6 +179,53 @@ class SdkCommandsTests(unittest.TestCase):
         self.services.secrets.set(ENV_TOKEN, "synthetic")
         self.services.secrets.set(ENV_URL, "https://example.invalid")
         self.assertFalse(validate_platform(self.services, self.platform_settings))
+
+    def test_scoped_token_missing_or_denied_never_uses_process(self):
+        self.services.secrets.delete(ENV_TOKEN)
+        with patch.dict(os.environ, {ENV_TOKEN: "process-only"}):
+            self.assertFalse(validate_platform(self.services, self.platform_settings))
+            with self.assertRaises(BridgeError):
+                WeChatTransport(self.services, self.platform_settings)
+            with self.assertRaises(BridgeError):
+                Settings(self.state, "http://127.0.0.1:6174", "demo", "owner", {}).token()
+            original = self.services.secrets.get
+
+            def denied(name):
+                if name == ENV_TOKEN:
+                    raise PermissionError("private backend detail")
+                return original(name)
+
+            with patch.object(self.services.secrets, "get", denied):
+                self.assertEqual(seed_platform(self.services), {})
+                self.assertFalse(validate_platform(self.services, self.platform_settings))
+                with self.assertRaisesRegex(BridgeError, "^Hermes profile secrets unavailable$"):
+                    WeChatTransport(self.services, self.platform_settings)
+
+    def test_two_profiles_read_only_their_own_outbox(self):
+        from hermes_wechat.media import library_item
+
+        media = {"send": ["file"], "library": {"note": {"file": "note.txt", "kind": "file"}}}
+        other = Path(self.temp.name) / "second"
+        custom = other / "custom"
+        for root, body in ((custom, b"second"), (self.state / "outbox", b"first")):
+            root.mkdir(mode=0o700, parents=True)
+            note = root / "note.txt"
+            note.write_bytes(body)
+            note.chmod(0o600)
+        self.services.settings.set("media", media)
+        second = sdk_shim.FakeServices(
+            data_dir=other,
+            secrets={ENV_TOKEN: "other", "HERMES_WECHAT_OUTBOX": str(custom)},
+            settings={"media": media},
+        )
+        with patch.dict(os.environ, {"HERMES_WECHAT_OUTBOX": str(custom), ENV_TOKEN: "other"}):
+            for service, expected, token in (
+                (second, b"second", "other"),
+                (self.services, b"first", "synthetic"),
+            ):
+                cfg = Settings.from_sdk(service, self.platform_settings)
+                self.assertEqual(cfg.token(), token)
+                self.assertEqual(library_item(cfg, "file", "note").data, expected)
 
     def test_from_sdk_thaws_frozen_platform_extra(self):
         self.services.settings._values.clear()
@@ -381,6 +429,107 @@ class TransportSecurityTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(r.success)
         self.assertTrue(r.permanent)
         self.transport.engine.reply.assert_awaited_once_with(turn, "hello")
+
+    async def test_human_prompt_releases_blocked_dispatch_and_never_replays(self):
+        self.services.settings.set("proactive", {"enabled": True})
+        transport = WeChatTransport(self.services, PlatformSettings(enabled=True))
+        transport.engine = self.transport.engine
+        transport.engine.own = "robot"
+        transport.engine.send_proactive = AsyncMock()
+        turn = Turn("k", "m", "owner", "owner", "dm", "hi", 1.0)
+        for kwargs in (
+            {"metadata": {"is_approval_prompt": True}, "interim": True},
+            {"payload": ApprovalCard("session", "id", ())},
+            {"payload": ClarifyCard("session", "id", ("A", "B"), False)},
+        ):
+            completed = asyncio.Event()
+
+            async def dispatch(event):
+                self.assertFalse(event.allow_gateway_control)
+                self.assertIn("非交互", event.channel_prompt)
+                await transport.processing_started(event.chat_id, event.message_id)
+                result = await transport.send(Outbound(event.chat_id, "prompt", **kwargs))
+                self.assertTrue(result.permanent)
+                self.assertFalse(result.success)
+                late = await transport.send(
+                    Outbound(event.chat_id, "late", reply_to=event.message_id)
+                )
+                self.assertFalse(late.success)
+                completed.set()
+                await asyncio.Event().wait()
+
+            transport._dispatch_inbound = dispatch
+            await asyncio.wait_for(transport._handle(turn), timeout=1)
+            self.assertTrue(completed.is_set())
+            self.assertFalse(transport._pending_by_key)
+        hashed = digest("demo", "robot", "dm", "owner", "owner")
+        for msg in (
+            Outbound(hashed, "plain question"),
+            Outbound("owner", "late", reply_to="k"),
+            Outbound("owner", "question", metadata={"is_approval_prompt": True}),
+        ):
+            self.assertTrue((await transport.send(msg)).permanent)
+        transport.engine.reply.assert_not_awaited()
+        transport.engine.send_proactive.assert_not_awaited()
+
+    async def test_plain_clarify_fails_without_polling_or_consuming_other_turn(self):
+        self.transport.engine.own = "robot"
+        turn = Turn("clarify", "m1", "owner", "owner", "dm", "hi", 1.0)
+        other = Turn("other", "m2", "alice", "alice", "dm", "other", 1.0)
+        self.transport.pending = _Pending(other, "other-chat")
+
+        async def dispatch(event):
+            await self.transport.processing_started(event.chat_id, event.message_id)
+            result = await self.transport.send(Outbound(event.chat_id, "plain question"))
+            self.assertTrue(result.permanent)
+            self.assertFalse(result.success)
+            # Hermes clears a failed plain clarification and reports completion.
+            await self.transport.processing_finished(event.chat_id, event.message_id, "failure")
+
+        self.transport._dispatch_inbound = dispatch
+        await asyncio.wait_for(self.transport._handle(turn), timeout=1)
+        self.assertFalse(self.transport.pending.done.is_set())
+        msg = Outbound("other-chat", "ordinary final", reply_to="other")
+        receipts = await asyncio.gather(self.transport.send(msg), self.transport.send(msg))
+        self.assertEqual(sum(r.success for r in receipts), 1)
+        self.transport.engine.reply.assert_awaited_once_with(other, "ordinary final")
+
+    async def test_standalone_rejects_prompts_replays_and_missing_credentials(self):
+        self.services.settings.set("proactive", {"enabled": True})
+        ps = PlatformSettings(enabled=True)
+        with patch("hermes_wechat.commands.Native") as api:
+            for kwargs in (
+                {"reply_to": "stale"},
+                {"metadata": {"is_approval_prompt": True}},
+                {"interim": True},
+            ):
+                result = await standalone_send(
+                    self.services, Outbound("owner", "prompt", **kwargs), ps
+                )
+                self.assertTrue(result.permanent)
+            hashed = digest("demo", "robot", "dm", "owner", "owner")
+            refused = await standalone_send(self.services, Outbound(hashed, "plain question"), ps)
+            self.assertTrue(refused.permanent)
+            api.assert_not_called()
+        self.services.secrets.delete(ENV_TOKEN)
+        with patch.dict(os.environ, {ENV_TOKEN: "process-only"}):
+            result = await standalone_send(self.services, Outbound("owner", "hello"), ps)
+            self.assertFalse(result.success)
+            self.assertTrue(result.permanent)
+
+    async def test_stalled_dispatch_times_out_without_leaving_a_reply_slot(self):
+        self.transport.engine.own = "robot"
+        turn = Turn("stalled", "m1", "owner", "owner", "dm", "hi", 1.0)
+
+        async def stall(event):
+            await asyncio.Event().wait()
+
+        self.transport._dispatch_inbound = stall
+        with patch("hermes_wechat.adapter._TURN_TIMEOUT_SECONDS", 0.02):
+            with self.assertRaises(TimeoutError):
+                await asyncio.wait_for(self.transport._handle(turn), timeout=1)
+        self.assertFalse(self.transport._pending_by_key)
+        self.transport.engine.reply.assert_not_awaited()
 
     async def test_failed_native_reply_returns_permanent_uncertain(self):
         turn = Turn("k2", "m2", "owner", "owner", "dm", "hi", 1.0)

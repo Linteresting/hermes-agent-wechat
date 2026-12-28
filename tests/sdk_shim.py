@@ -251,6 +251,21 @@ def install() -> None:
     sdk.Services = Services
     sdk.platform = platform_mod
 
+    @dataclass(frozen=True)
+    class ApprovalCard:
+        session_key: str
+        request_id: str | None
+        actions: tuple
+
+    @dataclass(frozen=True)
+    class ClarifyCard:
+        session_key: str
+        clarify_id: str
+        choices: tuple
+        multi_select: bool
+
+    platform_mod.ApprovalCard = ApprovalCard
+    platform_mod.ClarifyCard = ClarifyCard
     platform_mod.Attachment = Attachment
     platform_mod.ChatInfo = ChatInfo
     platform_mod.Dispatch = Any

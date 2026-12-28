@@ -325,15 +325,9 @@ def receipt_state(account, room, data):
     return "unknown", None
 
 
-def is_owner_target(chat_id, cfg, own):
-    """True only for the canonical 'owner' alias, the owner's thread ID, or hashed owner DM chat."""
-    if type(chat_id) is not str or not chat_id:
-        return False
-    return chat_id in (
-        "owner",
-        cfg.owner,
-        digest(cfg.account, own, "dm", cfg.owner, cfg.owner),
-    )
+def is_owner_target(chat_id, cfg):
+    """Session hashes are reply-only. Notifications require an explicit owner target."""
+    return type(chat_id) is str and bool(chat_id) and chat_id in ("owner", cfg.owner)
 
 
 async def send_proactive_owner(cfg, text, *, api=None, source="proactive", key=None):

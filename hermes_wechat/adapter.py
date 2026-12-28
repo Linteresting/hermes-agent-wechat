@@ -11,8 +11,10 @@ from typing import Literal
 
 from hermes_sdk import Services
 from hermes_sdk.platform import (
+    ApprovalCard,
     Attachment,
     ChatInfo,
+    ClarifyCard,
     Dispatch,
     Inbound,
     Outbound,
@@ -40,6 +42,7 @@ class _Pending:
     started: asyncio.Event = field(default_factory=asyncio.Event)
     done: asyncio.Event = field(default_factory=asyncio.Event)
     sent: bool = False
+    refused: bool = False
 
 
 class WeChatTransport:
@@ -48,6 +51,7 @@ class WeChatTransport:
     def __init__(self, services: Services, platform_settings: PlatformSettings) -> None:
         self.services = services
         self.settings = Settings.from_sdk(services, platform_settings)
+        self.settings.token()
         self.engine: Engine | None = None
         self.worker: asyncio.Task[None] | None = None
         self._pending_by_key: dict[str, _Pending] = {}
@@ -187,7 +191,10 @@ class WeChatTransport:
         text = turn.text
         kind: Literal["text", "photo", "voice", "document"] = "text"
         attachments: tuple[Attachment, ...] = ()
-        prompts: list[str] = []
+        prompts = [
+            "此渠道仅支持非交互任务。需要澄清、确认、审批或密码时停止操作，"
+            "在最终答复中说明缺少的条件。不要等待输入、推定授权或绕过审批。"
+        ]
         if attachment and path is not None:
             kind = {
                 "file": "document",
@@ -252,8 +259,21 @@ class WeChatTransport:
         pending = _Pending(turn=turn, chat=chat)
         self._pending_by_key[turn.key] = pending
         try:
-            await self._dispatch_inbound(inbound)
-            await self._wait_turn(pending)
+            # Include dispatch itself in the deadline, even for a blocking host.
+            async with asyncio.timeout(_TURN_TIMEOUT_SECONDS):
+                dispatch = asyncio.ensure_future(self._dispatch_inbound(inbound))
+                finished = asyncio.create_task(pending.done.wait())
+                try:
+                    await asyncio.wait((dispatch, finished), return_when=asyncio.FIRST_COMPLETED)
+                    if pending.refused:
+                        return
+                    await dispatch
+                    await self._wait_turn(pending)
+                finally:
+                    for task in (dispatch, finished):
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(dispatch, finished, return_exceptions=True)
         finally:
             self._pending_by_key.pop(turn.key, None)
 
@@ -285,7 +305,7 @@ class WeChatTransport:
                 log.warning("Gateway did not start processing turn")
                 return
         if not pending.done.is_set():
-            await asyncio.wait_for(pending.done.wait(), timeout=_TURN_TIMEOUT_SECONDS)
+            await pending.done.wait()
 
     async def typing(self, chat_id: str, active: bool, *, thread_id: str | None = None) -> None:
         """Best-effort 1:1 typing status via Native PUT /threads/{id}/typing."""
@@ -343,15 +363,28 @@ class WeChatTransport:
         return await self.engine.reply(turn, text)
 
     async def send(self, message: Outbound) -> Receipt:
-        # Never allow interim progress updates or secondary media/card payloads.
+        # Approval text carries a public marker. Cards also identify explicit
+        # human waits. Neither can consume a final slot or start a new send.
+        if (message.metadata or {}).get("is_approval_prompt") or isinstance(
+            message.payload, (ApprovalCard, ClarifyCard)
+        ):
+            for active in self._pending_by_key.values():
+                if active.chat == message.chat_id and (
+                    message.reply_to is None or message.reply_to == active.turn.key
+                ):
+                    active.refused = True
+                    active.done.set()
+            return Receipt(success=False, permanent=True, error="Non-interactive channel")
+        # Generic progress must not suppress a later, ordinary final reply.
         if message.interim:
             return Receipt(success=False, permanent=True, error="Interim messages disabled")
         if message.payload is not None:
             return Receipt(success=False, permanent=True, error="Unsupported outbound payload")
         pending = self._pending_by_key.get(message.reply_to) if message.reply_to else None
         if pending is None:
-            # Suppress non-final status/compaction banners targeting an active turn's chat.
-            if message.reply_to is None and any(
+            # A plain clarify question has no reply key. Session hashes, late
+            # replies and banners must never fall through to proactive delivery.
+            if message.reply_to is not None or any(
                 p.chat == message.chat_id for p in self._pending_by_key.values()
             ):
                 return Receipt(
@@ -360,7 +393,12 @@ class WeChatTransport:
                     error="Non-final status notice suppressed",
                 )
             return await self._send_proactive(message)
-        if pending.chat != message.chat_id or pending.sent or pending.turn.key in self._submitting:
+        if (
+            pending.chat != message.chat_id
+            or pending.done.is_set()
+            or pending.sent
+            or pending.turn.key in self._submitting
+        ):
             return Receipt(success=False, permanent=True, error="Active final reply required")
         pending.sent = True
         task = asyncio.create_task(self._final(pending.turn, message.text))
@@ -384,7 +422,7 @@ class WeChatTransport:
             return Receipt(success=False, permanent=True, error="Active final reply required")
         if self.engine is None or not getattr(self.engine, "own", None):
             return Receipt(success=False, permanent=True, error="WeChat bridge not connected")
-        if not is_owner_target(message.chat_id, self.settings, self.engine.own):
+        if not is_owner_target(message.chat_id, self.settings):
             return Receipt(
                 success=False,
                 permanent=True,

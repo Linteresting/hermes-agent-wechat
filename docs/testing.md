@@ -16,7 +16,7 @@ python -m build --wheel
 
 ## 真实 Gateway 和开发 Hub
 
-本次基线为 Linux x86-64、[Hermes v1.0.8](https://github.com/NousResearch/hermes-agent/tree/v1.0.8) 的 a6a705983d77 和 [Agent WeChat v4.14.0](https://github.com/thisnick/agent-wechat/tree/v4.14.0) 的 7bfad9f333d3。以精确提交识别上游，Hermes 此标签中的 pyproject.toml 包版本仍写作 1.0.6。不要用生产数据、真实登录文件或开发者日常 HOME 运行。
+v0.5.2 使用官方 Hermes [v1.1.0](https://github.com/NousResearch/hermes-agent/tree/v1.1.0) 与 [v1.1.2](https://github.com/NousResearch/hermes-agent/tree/v1.1.2) 验证 SDK 注册和离线测试。1.0.x 缺少所需 SDK。以下 Linux 开发 Hub 步骤沿用早期 [Agent WeChat v4.14.0](https://github.com/thisnick/agent-wechat/tree/v4.14.0) 的 7bfad9f333d3。请以精确提交识别上游。不要用生产数据、真实登录文件或开发者日常 HOME 运行。
 
 准备三份互不混用的环境。
 

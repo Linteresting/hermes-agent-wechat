@@ -140,9 +140,14 @@ def _parse_int(value, label, low, high):
     return value
 
 
-def _secret(services, name, default=""):
-    value = services.secrets.get(name)
-    return default if value is None else str(value)
+def scoped_value(services, name, default=""):
+    try:
+        value = services.secrets.get(name)
+    except Exception:
+        # Never expose backend details or retry outside the owning profile.
+        raise BridgeError("Hermes profile secrets unavailable") from None
+    check(value is None or type(value) is str, "invalid profile secret")
+    return default if value is None else value
 
 
 def read_sdk_setting(services, key, extra, default):
@@ -470,9 +475,9 @@ class Settings:
     ):
         extra = getattr(platform_settings, "extra", None) or {}
         check(isinstance(extra, Mapping), "invalid platform extra configuration")
-        url = _secret(services, ENV_URL).strip() or extra.get("url") or DEFAULT_URL
-        account = _secret(services, ENV_ACCOUNT).strip() or extra.get("account", "")
-        owner = _secret(services, ENV_OWNER).strip() or extra.get("owner", "")
+        url = scoped_value(services, ENV_URL).strip() or extra.get("url") or DEFAULT_URL
+        account = scoped_value(services, ENV_ACCOUNT).strip() or extra.get("account", "")
+        owner = scoped_value(services, ENV_OWNER).strip() or extra.get("owner", "")
         groups = (
             _thaw(groups_override)
             if groups_override is not None
@@ -511,14 +516,14 @@ class Settings:
         max_conc = read_sdk_setting(services, "max_concurrent_turns", extra, None)
         if max_conc is not None:
             raw["max_concurrent_turns"] = max_conc
-        env_poll = _secret(services, ENV_POLL_SECONDS).strip()
+        env_poll = scoped_value(services, ENV_POLL_SECONDS).strip()
         if env_poll:
             raw["poll_seconds"] = env_poll
         else:
             poll = read_sdk_setting(services, "poll_seconds", extra, None)
             if poll is not None:
                 raw["poll_seconds"] = poll
-        env_age = _secret(services, ENV_MAX_AGE_SECONDS).strip()
+        env_age = scoped_value(services, ENV_MAX_AGE_SECONDS).strip()
         if env_age:
             raw["max_age_seconds"] = env_age
         else:
@@ -526,15 +531,14 @@ class Settings:
             if age is not None:
                 raw["max_age_seconds"] = age
         target = ensure_private_dir(directory if directory is not None else services.data_dir)
-        outbox_raw = _secret(services, ENV_OUTBOX).strip()
-        token_raw = services.secrets.get(ENV_TOKEN)
+        outbox_raw = scoped_value(services, ENV_OUTBOX).strip()
+        token_raw = scoped_value(services, ENV_TOKEN)
         return cls.from_mapping(
             target,
             raw,
-            token="" if token_raw is None else str(token_raw),
+            token=token_raw,
             outbox=outbox_raw or None,
         )
 
     def token(self):
-        raw = self.token_value if self.token_value is not None else os.getenv(ENV_TOKEN, "")
-        return parse_token(raw)
+        return parse_token(self.token_value)

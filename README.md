@@ -6,6 +6,8 @@
 >
 > - **Requirements:** Linux (`>=1.1.0` Hermes Agent with `hermes_sdk`) and a separately running local Agent WeChat Native daemon on loopback HTTP (e.g. `http://127.0.0.1:6174`) with a **single-account scoped token** (`read` + `send`, plus `media` only if media is enabled).
 > - **Safety & Reliability:** Explicit owner DM allowlist plus opt-in non-owner `friends` DM allowlist with per-friend hourly/daily quotas and default text-only isolation; opt-in group allowlist triggered only by native `@` mentions or quotes of this bridge's own accepted replies, with in-memory recent group context (never persisted, auto-evicted on recall); native quoted replies (`quote`), group `@` mentions (`mentions`), and best-effort 1:1 typing indicators (`TypingTransport`); Combine-and-Forward chat history (`chatHistory`) & link/article card parsing; per-chat serial, cross-chat bounded concurrent turn processing; pre-send recall and membership rechecks; single-POST idempotent delivery ledger in `<HERMES_HOME>/plugin-data/wechat-native/state.db` (hashes and states only, never message bodies); opt-in owner-only proactive/cron delivery with SQLite rate limits and audit ledger; transient read-path auto-reconnect; credentials kept in Hermes `.env` via secret scope (`WECHAT_NATIVE_URL`, `WECHAT_NATIVE_ACCOUNT`, `WECHAT_NATIVE_OWNER`, `WECHAT_NATIVE_TOKEN`; optional `WECHAT_NATIVE_POLL_SECONDS`, `WECHAT_NATIVE_MAX_AGE_SECONDS`, `HERMES_WECHAT_OUTBOX`, `WECHAT_NATIVE_ALLOWED_USERS`, `WECHAT_NATIVE_HOME_CHANNEL`).
+> - **Non-interactive chats only.** Use workflows that can finish without human input. WeChat cannot answer clarification prompts, approve actions, enter passwords or issue gateway commands. The bridge refuses prompt delivery and never grants approval. A normal turn can send one final reply.
+> - **Configuration writes.** Gateway setup saves the four required values in this profile’s secrets (.env). It does not change tool access or notification defaults. With `--apply`, `groups`, `friends` and `proactive` change plugin settings in config.yaml. `rebase --apply` advances the local SQLite cursor and may skip unread events. Review the preview first.
 > - **Quick Start (Native Plugin):**
 >   ```bash
 >   hermes plugins install https://github.com/Linteresting/hermes-agent-wechat#hermes_wechat
@@ -19,7 +21,7 @@
 
 ## 中文完整指南
 
-通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.5.1 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
+通过 [Hermes Gateway](https://github.com/NousResearch/hermes-agent) 和 [Agent WeChat Native](https://github.com/thisnick/agent-wechat) 收发微信文本和媒体。**v0.5.2 正式版（基于 `hermes_sdk`）。默认仍为纯文本，媒体功能需要显式启用。** 作为原生 Hermes SDK Platform 插件开发（零第三方 Python 依赖，零上游补丁）。桥接独立维护，未获微信官方认证。
 
 | 支持范围 | 行为 |
 |---|---|
@@ -31,11 +33,17 @@
 | [媒体](docs/media.md) | 图片、文件、表情、语音可分别授权。支持受控素材、语音合成（可选 `auto_voice_reply` 语音来语音回、中英文触发词）和把回复生成 TXT 文件 |
 | 当前限制 | Linux 单账号、单实例。暂不支持视频、通话或自动登录；`v0.4+` 依赖 Hermes Agent `>=1.1.0`（`hermes_sdk`） |
 
-在 Linux x86-64 上用 Hermes v1.1.1（`hermes_sdk`）和 Agent WeChat Native 完成了 `--require-sdk` 零告警校验，以及私聊纯文本、引用上下文、转发链接/公众号卡片、主人受控主动投递、四类媒体真机收发（含本地准备原生表情发送与语音来语音回 TTS 回复）端到端验收；并在开发 Hub 下验证了双群、多成员、重启和卸载。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
+此前在 Linux x86-64 上用 Hermes v1.1.1（`hermes_sdk`）和 Agent WeChat Native 完成了 `--require-sdk` 零告警校验，以及私聊纯文本、引用上下文、转发链接/公众号卡片、主人受控主动投递、四类媒体真机收发（含本地准备原生表情发送与语音来语音回 TTS 回复）端到端验收；并在开发 Hub 下验证了双群、多成员、重启和卸载。群聊测试扩展了模拟消息来源，详见[测试方法和未覆盖项](docs/testing.md)。真机验收见[试用检查表](docs/trial.md)。
 
 ## 媒体能力
 
 先按下面的步骤跑通文本，再参阅[媒体设置与验收](docs/media.md)。接收媒体或准备本地表情需要精确的 `read`、`send`、`media` 授权。若使用独立 Native，在首次签发时把 token 命令改成 `token-media`，不要两条都执行。模型、转写、合成服务须具备对应能力。
+
+### v0.5.2 变更
+
+**仅支持无需人工介入的工作流。** 微信消息不能回答中途澄清、批准工具调用、输入密码或控制网关。需要这些操作时，请改用支持交互的受信终端。桥接拒绝发送交互请求，不会代替用户授权。普通任务仍可发送一次最终答复。带过期回复标识的消息和会话哈希不能转成主人主动通知，请使用 `wechat_native:owner`。详见[运行边界](docs/operations.md)。
+
+本版移除了插件读取进程令牌和素材目录的隐式回退。升级前请核对当前 Profile 的凭据及可选 `HERMES_WECHAT_OUTBOX`。未指定目录时只读当前 Profile 的默认 outbox。Compose 入口显式传入配置的素材目录。本版验证范围为离线回归与构建，历史真机记录不代表本版已通过真机验收。
 
 ## 方式一：原生安装到已有 Hermes（推荐）
 
@@ -71,7 +79,9 @@ hermes gateway setup
 在向导中选择 **Agent WeChat Native**，按提示填入本机回环地址、账号 ID、scoped 令牌（支持直接粘贴 `wx tokens create --json` 的输出）与主人私聊 ID。向导会实时核对令牌权限和在线状态，并支持直接搜索主人 ID。配置完成后：
 
 - 令牌与基础连接参数保存在当前 Profile 的 `.env`（`WECHAT_NATIVE_URL`、`WECHAT_NATIVE_ACCOUNT`、`WECHAT_NATIVE_OWNER`、`WECHAT_NATIVE_TOKEN`），由 Hermes Secret Scope 托管，插件不直接读取磁盘令牌文件。
-- 安全默认值（关闭 `typing_indicator`、关闭重启通知、`platform_toolsets.wechat_native: [no_mcp]`）写入 `config.yaml`。
+- 原生插件向导不会写入工具或通知策略。按需在 `config.yaml` 手动设置 `gateway_restart_notification: false` 与 `platform_toolsets.wechat_native: [no_mcp]`。后者只限制 MCP，仍需自行禁用需要人工输入的工具。私聊输入提示由 `reply.typing_indicator` 控制。
+- 停止 Gateway 后，`groups`、`friends`、`proactive` 默认预览，加 `--apply` 后写入 `config.yaml` 的 `plugins.entries.wechat-native.settings`，分别替换群名单、更新好友名单与策略、修改主动投递策略。群名单先清空再保存。重启 Gateway 生效。
+- `rebase --apply` 将本地 `state.db` 游标推进到 Native 最新位置，会跳过积压事件并保留幂等记录。先不带 `--apply` 预览并人工检查积压，存在未知回执时还须显式确认 `--ack-unknown`。
 - 账本与只读素材目录位于 `<HERMES_HOME>/plugin-data/wechat-native/`，插件升级或移除时不会误删账本。
 
 也可使用插件注册的内置子命令查询联系人/群 ID 并执行只读预检：

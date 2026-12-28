@@ -53,12 +53,12 @@ plugin.platform(
         env_enable_credentials=(ENV_TOKEN,),
         allowed_users_env=ENV_ALLOWED_USERS,
         install_hint=(
-            "No extra packages needed (stdlib only; Pillow from Hermes for image/sticker media)"
+            "Non-interactive only. No approvals or clarifications. Setup writes profile secrets. No extra packages needed."
         ),
         dashboard=PlatformDashboard(
             label="Agent WeChat Native",
             description=(
-                "Allowlisted personal WeChat text and opt-in media bridge via "
+                "Non-interactive, allowlisted WeChat text and opt-in media via "
                 "local Agent WeChat Native."
             ),
             docs_url=DOCS_URL,

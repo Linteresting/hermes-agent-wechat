@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import hermes_wechat
 from hermes_wechat.commands import check_friends
 from hermes_wechat.config import (
+    ENV_OUTBOX,
     ENV_TOKEN,
     BridgeError,
     Settings,
@@ -128,7 +129,7 @@ def prepare(folder, lookup=False):
         check(raw.get("owner") != "REPLACE_OWNER", "set owner to the exact direct chat ID")
         model = model_config(model)
     token = read_token(read_private(SECRETS / "native.token", 4096).strip())
-    cfg = Settings.from_mapping(folder, raw, token=token)
+    cfg = Settings.from_mapping(folder, raw, token=token, outbox=os.environ.get(ENV_OUTBOX))
     cfg.token()
     return cfg, model
 

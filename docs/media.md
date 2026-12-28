@@ -59,7 +59,7 @@ Compose 用户在 `local/bridge.json` 中编辑 `media`；原生 Hermes 插件�
 
 不使用本地素材可跳过本节。素材别名允许中文，文件名只允许英文字母、数字、点、下划线和连字符，以字母或数字开头，禁止路径、软链接和多重硬链接。独立目录权限 0700，文件权限 0600，均归运行 Gateway 的用户所有。
 
-- 原生 Hermes 插件默认使用 `<HERMES_HOME>/plugin-data/wechat-native/outbox`（可通过可选环境变量 `HERMES_WECHAT_OUTBOX` 覆盖）。
+- 原生 Hermes 插件默认使用 `<HERMES_HOME>/plugin-data/wechat-native/outbox`（仅通过 Hermes 当前 Profile 的 `services.secrets` 获取可选覆盖项 `HERMES_WECHAT_OUTBOX`，插件不会另查进程环境）。
 - Compose 使用 local/outbox。新部署的 init.sh 已创建目录。旧部署请手动创建并按 .env 中的 BRIDGE_UID 和 BRIDGE_GID 设置属主。将下列内容追加到 .env 里已有 COMPOSE_FILE 值末尾，勿删除原有文件名。
 
 ```text
